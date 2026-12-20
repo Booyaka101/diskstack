@@ -251,6 +251,7 @@ def build(result: StackResult, sources: Sequence[SourceInfo],
                 'contested': res.contested,
                 'verified': res.verified,
                 'method': res.method or None,
+                'confidence': res.confidence,
                 'sources': [{'path': str(c.source), 'rev': c.rev}
                             for c in res.sources],
             }

@@ -22,10 +22,12 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Sequence, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from diskstack.candidates import Candidate, verify_sector
 from diskstack.filler import make_filler
+from diskstack.soft_flux import (MIN_REVOLUTIONS, SOFT_FLUX, SOFT_FLUX_ERASURE,
+                                 soft_stack_sector)
 
 CLEAN = 'clean'
 VOTED = 'recovered_by_vote'
@@ -35,7 +37,8 @@ MISSING = 'missing'
 STATUSES = (CLEAN, VOTED, UNRESOLVED, MISSING)
 
 # How a tier 2 payload was put back together, best evidence first.
-METHODS = ('majority', 'per_source_majority', 'cross_check')
+METHODS = ('majority', 'per_source_majority', 'cross_check',
+           SOFT_FLUX, SOFT_FLUX_ERASURE)
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,7 @@ class Resolution:
     method: str = ''
     verified: bool = False
     contested: bool = False
+    confidence: Optional[Dict[str, object]] = None
 
     @property
     def key(self) -> Tuple[int, int, int]:
@@ -235,7 +239,8 @@ def unstable(group: Sequence[Candidate]) -> bool:
 
 
 def resolve(key: Tuple[int, int, int], size: int,
-            group: Sequence[Candidate], vote: bool = True) -> Resolution:
+            group: Sequence[Candidate], vote: bool = True,
+            soft_flux: bool = True) -> Resolution:
     """Apply the three tiers to one sector's read attempts."""
     cyl, head, sec_id = key
     usable = [c for c in group if len(c.data) == size]
@@ -275,6 +280,32 @@ def resolve(key: Tuple[int, int, int], size: int,
                                for c in matched or usable]
                 return res
 
+        # Soft-decision flux pooling fallback: only reached when byte-wise
+        # voting left the sector unresolved and >=2 distinct revolutions share
+        # valid IDAM/DAM timing anchors.
+        if soft_flux:
+            anchored: List[Candidate] = []
+            seen_revs = set()
+            for cand in usable:
+                rev_id = (cand.source, cand.rev)
+                if (cand.flux is not None and cand.flux.id_crc_ok
+                        and rev_id not in seen_revs):
+                    seen_revs.add(rev_id)
+                    anchored.append(cand)
+            if len(anchored) >= MIN_REVOLUTIONS:
+                soft = soft_stack_sector([c.flux for c in anchored], size)
+                if soft is not None:
+                    res.data = soft.data
+                    res.status = VOTED
+                    res.method = soft.method
+                    res.verified = True
+                    res.confidence = soft.confidence_report()
+                    matched = [c for c in usable if c.data == soft.data]
+                    res.agreement = len(matched)
+                    res.sources = [Contribution(c.source, c.rev)
+                                   for c in matched or anchored]
+                    return res
+
     data, agree = largest_cluster([c.data for c in usable])
     res.data, res.status, res.agreement = data, UNRESOLVED, agree
     res.sources = [Contribution(c.source, c.rev) for c in usable
@@ -286,7 +317,8 @@ def stack(candidates: Iterable[Candidate],
           expected: Sequence[Tuple[int, int, int]],
           sizes: Dict[Tuple[int, int, int], int],
           order: Sequence[Path],
-          vote: bool = True) -> StackResult:
+          vote: bool = True,
+          soft_flux: bool = True) -> StackResult:
     """Merge every read attempt into one resolution per expected sector."""
     candidates = list(candidates)
     ranking = rank_sources(candidates, order)
@@ -298,7 +330,8 @@ def stack(candidates: Iterable[Candidate],
     for group in groups.values():
         group.sort(key=lambda c: (rank.get(c.source, len(rank)), c.rev))
 
-    resolutions = [resolve(key, sizes[key], groups.get(key, ()), vote=vote)
+    resolutions = [resolve(key, sizes[key], groups.get(key, ()),
+                           vote=vote, soft_flux=soft_flux)
                    for key in expected]
 
     supplied = {path: 0 for path in order}

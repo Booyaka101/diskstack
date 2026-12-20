@@ -102,8 +102,16 @@ Per sector, in order:
    recovers a sector whose payload was fine and whose own CRC bytes were the
    damaged part. The CRC bytes came off the same damaged track, so they get
    voted on too and the voted check value is tried alongside the ones read.
-   Ties go to the dump that read the rest of the disk best. The report says
-   which route it was.
+   Ties go to the dump that read the rest of the disk best. If byte-wise
+   voting still fails and two or more flux revolutions share valid IDAM/DAM
+   timing anchors, diskstack falls back to `soft_flux`: it aligns the raw
+   inter-pulse flux deltas across revolutions, pools weighted timing densities
+   into per-bitcell log-likelihood ratios, synthesises a denoised flux track
+   for the PLL, and accepts the sector only when its CRC passes. If a few
+   marginal bitcells remain ambiguous across all revolutions,
+   `soft_flux_erasure` tries flipping combinations of at most 4
+   lowest-confidence data bitcells and accepts only on a passing CRC. The
+   report says which route it was.
 3. **unresolved** - the vote still failed. The largest cluster of attempts that
    agree exactly is written out, the sector is listed in the table, and its
    track goes into the re-read command.
@@ -229,12 +237,16 @@ contributing read came from. Plus per-input totals and the re-read trackspecs.
   "status": "unresolved", "attempts": 6, "good": 0, "agreement": 3,
   "discarded": 0, "unstable": false, "contested": false, "verified": false,
   "method": null,
+  "confidence": null,
   "sources": [{"path": "capture_a.scp", "rev": 0}]
 }
 ```
 
 `method` names the route that rebuilt a recovered sector and is null for any
-other status. `discarded` counts attempts thrown away because they decoded to
+other status. `confidence` holds bitcell LLR metrics (`mean_llr`, `min_llr`,
+`low_confidence_bits`, `erasure_flips`, `revolutions_used`) when a sector was
+recovered by `soft_flux` or `soft_flux_erasure`, and is null otherwise.
+`discarded` counts attempts thrown away because they decoded to
 the wrong length for the sector. `verified` and `contested` are the two above,
 and `totals` counts both across the disk.
 

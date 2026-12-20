@@ -21,17 +21,19 @@ from typing import Iterator, List, Optional, Sequence, Tuple
 
 from diskstack import __version__
 from diskstack.candidates import Candidate, SourceInfo
+from diskstack.soft_flux import SectorFlux
 
 DIR_NAME = '.diskstack-cache'
 SUFFIX = '.dsc'
 NOTE_SUFFIX = '.dsn'
 MAGIC = b'DSKC'
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 MAX_BYTES = 512 * 1024 * 1024
 
 _HEADER = struct.Struct('<4sHI')
 # cyl, head, sector id, revolution, crc flags, codec, address mark, lengths.
 _RECORD = struct.Struct('<HBHHBBBHB')
+_FLUX_HEADER = struct.Struct('<dIddI')
 _BLOCK = 1 << 20
 
 
@@ -76,10 +78,32 @@ def _records(blob: bytes, path: Path,
         check, pos = blob[pos:pos + n_check], pos + n_check
         if len(data) != n_data or len(check) != n_check:
             raise ValueError('truncated entry')
+        sec_flux = None
+        if flags & 4:
+            if pos + _FLUX_HEADER.size > end:
+                raise ValueError('truncated flux header')
+            (anchor_offset, bit_length, clock, time_per_rev,
+             n_deltas) = _FLUX_HEADER.unpack_from(blob, pos)
+            pos += _FLUX_HEADER.size
+            deltas_bytes = n_deltas * 8
+            if pos + deltas_bytes > end:
+                raise ValueError('truncated flux deltas')
+            deltas = struct.unpack_from(f'<{n_deltas}d', blob, pos)
+            pos += deltas_bytes
+            sec_flux = SectorFlux(
+                deltas=deltas,
+                anchor_offset=anchor_offset,
+                bit_length=bit_length,
+                clock=clock,
+                time_per_rev=time_per_rev,
+                codec=codecs[codec],
+                mark=mark,
+                id_crc_ok=bool(flags & 8),
+            )
         yield Candidate(cyl=cyl, head=head, sec_id=sec_id, data=data,
                         id_crc_ok=bool(flags & 1), data_crc_ok=bool(flags & 2),
                         source=path, rev=rev, codec=codecs[codec],
-                        check=check, mark=mark)
+                        check=check, mark=mark, flux=sec_flux)
 
 
 def _parse(raw: bytes, path: Path) -> Tuple[List[Candidate], SourceInfo]:
@@ -165,11 +189,20 @@ def store(directory: Path, name: str, cands: Sequence[Candidate],
     index = {codec: i for i, codec in enumerate(codecs)}
     body = bytearray()
     for c in cands:
+        flags = c.id_crc_ok | (c.data_crc_ok << 1)
+        if c.flux is not None:
+            flags |= 4 | (int(c.flux.id_crc_ok) << 3)
         body += _RECORD.pack(c.cyl, c.head, c.sec_id, c.rev,
-                             c.id_crc_ok | (c.data_crc_ok << 1),
-                             index[c.codec], c.mark, len(c.data),
+                             flags, index[c.codec], c.mark, len(c.data),
                              len(c.check))
         body += c.data + c.check
+        if c.flux is not None:
+            sf = c.flux
+            body += _FLUX_HEADER.pack(sf.anchor_offset, sf.bit_length,
+                                      sf.clock, sf.time_per_rev,
+                                      len(sf.deltas))
+            if sf.deltas:
+                body += struct.pack(f'<{len(sf.deltas)}d', *sf.deltas)
     meta = json.dumps({'path': info.path.name, 'kind': info.kind,
                        'revolutions': info.revolutions,
                        'candidates': info.candidates, 'good': info.good,
