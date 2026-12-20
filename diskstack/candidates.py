@@ -29,6 +29,8 @@ from diskstack._vendor.greaseweazle.track import PLL, PLLRevolution, PLLTrack
 
 from diskstack.errors import DiskStackError
 from diskstack.filler import is_filler
+from diskstack.soft_flux import (SectorFlux, build_timing_index,
+                                 extract_sector_flux)
 
 IBM_FM = 'ibm.fm'
 IBM_MFM = 'ibm.mfm'
@@ -67,6 +69,7 @@ class Candidate:
     codec: str = IBM_MFM
     check: bytes = b''
     mark: int = ibm.Mark.DAM
+    flux: Optional[SectorFlux] = None
 
     @property
     def key(self) -> Tuple[int, int, int]:
@@ -123,22 +126,29 @@ def _absolute_areas(raw: PLLTrack, mode) -> List[object]:
         raw.revolutions = saved
 
 
-def _pll_track(flux, clock: float, time_per_rev: float,
-               pll: Optional[PLL], revs: Optional[int]) -> PLLTrack:
+def _cue_flux(flux, revs: Optional[int]):
     flux = flux.flux()
     flux.cue_at_index()
     if revs is not None and len(flux.index_list) > revs:
         flux.set_nr_revs(revs)
-    return PLLTrack(time_per_rev=time_per_rev, clock=clock, data=flux, pll=pll)
+    return flux
+
+
+def _pll_track(flux, clock: float, time_per_rev: float,
+               pll: Optional[PLL], revs: Optional[int]) -> PLLTrack:
+    cued = _cue_flux(flux, revs)
+    return PLLTrack(time_per_rev=time_per_rev, clock=clock, data=cued, pll=pll)
 
 
 def _ibm_flux_candidates(raw: PLLTrack, proto: ibm.IBMTrack, cyl: int,
                          head: int, source: Path,
                          expected: Dict[int, Tuple[int, int, int]],
-                         info: SourceInfo) -> Iterator[Candidate]:
+                         info: SourceInfo,
+                         flux=None) -> Iterator[Candidate]:
     codec_name = _IBM_MODE[proto.mode]
     bits, _ = raw.get_all_data()
     bounds = list(itertools.accumulate(r.nr_bits for r in raw.revolutions))
+    timing = None
     for area in _absolute_areas(raw, proto.mode):
         if not isinstance(area, ibm.Sector):
             continue
@@ -153,18 +163,30 @@ def _ibm_flux_candidates(raw: PLLTrack, proto: ibm.IBMTrack, cyl: int,
         check = ibm.decode(bits[dam.end - 32:dam.end].tobytes())
         data = bytes(dam.data)
         info.candidates += 1
-        if dam.crc == 0:
+        data_ok = dam.crc == 0
+        id_ok = idam.crc == 0
+        if data_ok:
             info.good += 1
+        sec_flux = None
+        if not data_ok and id_ok and flux is not None:
+            if timing is None:
+                timing = build_timing_index(flux, raw, raw.time_per_rev)
+            flux_times, bit_times, freq = timing
+            sec_flux = extract_sector_flux(
+                flux, flux_times, bit_times, freq, dam.start, dam.end,
+                clock=raw.clock, time_per_rev=raw.time_per_rev,
+                codec=codec_name, mark=dam.mark, id_crc_ok=id_ok)
         yield Candidate(
             cyl=cyl, head=head, sec_id=idam.r, data=data,
-            id_crc_ok=idam.crc == 0, data_crc_ok=dam.crc == 0,
+            id_crc_ok=id_ok, data_crc_ok=data_ok,
             source=source, rev=_revolution_index(bounds, area.start),
-            codec=codec_name, check=check, mark=dam.mark)
+            codec=codec_name, check=check, mark=dam.mark, flux=sec_flux)
 
 
 def _amiga_flux_candidates(raw: PLLTrack, proto: amigados.AmigaDOS, cyl: int,
                            head: int, source: Path,
-                           info: SourceInfo) -> Iterator[Candidate]:
+                           info: SourceInfo,
+                           flux=None) -> Iterator[Candidate]:
     """Scan a track for AmigaDOS sectors, keeping the ones that fail.
 
     Upstream's :meth:`AmigaDOS.decode_flux` stops at the first good copy of
@@ -174,6 +196,7 @@ def _amiga_flux_candidates(raw: PLLTrack, proto: amigados.AmigaDOS, cyl: int,
     bits, _ = raw.get_all_data()
     bounds = list(itertools.accumulate(r.nr_bits for r in raw.revolutions))
     tracknr = cyl * 2 + head
+    timing = None
     for offs in bits.search(amigados.sync):
         sec = bits[offs:offs + 544 * 16].tobytes()
         if len(sec) != 1088:
@@ -189,16 +212,25 @@ def _amiga_flux_candidates(raw: PLLTrack, proto: amigados.AmigaDOS, cyl: int,
         hsum, = struct.unpack('>I', amigados.decode(sec[44:52]))
         check = amigados.decode(sec[52:60])
         data = amigados.decode(sec[60:1084])
+        id_ok = hsum == amigados.checksum(header + label)
         data_ok = check == struct.pack('>I', amigados.checksum(data))
         info.candidates += 1
         if data_ok:
             info.good += 1
+        sec_flux = None
+        if not data_ok and id_ok and flux is not None:
+            if timing is None:
+                timing = build_timing_index(flux, raw, raw.time_per_rev)
+            flux_times, bit_times, freq = timing
+            sec_flux = extract_sector_flux(
+                flux, flux_times, bit_times, freq, offs, offs + 544 * 16,
+                clock=raw.clock, time_per_rev=raw.time_per_rev,
+                codec=AMIGA, mark=0, id_crc_ok=id_ok)
         yield Candidate(
             cyl=cyl, head=head, sec_id=sec_id, data=data,
-            id_crc_ok=hsum == amigados.checksum(header + label),
-            data_crc_ok=data_ok, source=source,
+            id_crc_ok=id_ok, data_crc_ok=data_ok, source=source,
             rev=_revolution_index(bounds, offs),
-            codec=AMIGA, check=check)
+            codec=AMIGA, check=check, flux=sec_flux)
 
 
 def _expected_ibm(track: ibm.IBMTrack) -> Dict[int, Tuple[int, int, int]]:
@@ -221,14 +253,16 @@ def track_candidates(image, fmt: gw_codec.DiskDef, cyl: int, head: int,
     proto = fmt.mk_track(cyl, head)
     if proto is None:
         return []
-    raw = _pll_track(flux, proto.clock, proto.time_per_rev, pll, revs)
+    cued = _cue_flux(flux, revs)
+    raw = PLLTrack(time_per_rev=proto.time_per_rev, clock=proto.clock,
+                   data=cued, pll=pll)
     info.revolutions = max(info.revolutions, len(raw.revolutions))
     if isinstance(proto, amigados.AmigaDOS):
         return list(_amiga_flux_candidates(raw, proto, cyl, head,
-                                           source, info))
+                                           source, info, flux=cued))
     inner = proto.raw if isinstance(proto, ibm.IBMTrack_Fixed) else proto
     return list(_ibm_flux_candidates(raw, inner, cyl, head, source,
-                                     _expected_ibm(proto), info))
+                                     _expected_ibm(proto), info, flux=cued))
 
 
 def flux_candidates(image, fmt: gw_codec.DiskDef, source: Path,

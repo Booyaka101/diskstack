@@ -30,6 +30,7 @@ class Decoded:
     source_image: Path
 
     def stacked(self, *names: str, vote: bool = True,
+                soft_flux: bool = True,
                 extra: Sequence[candidates.Candidate] = ()) -> stack.StackResult:
         """Stack some subset of the captures by file name, plus any extras.
 
@@ -42,7 +43,8 @@ class Decoded:
         chosen += sorted({c.source for c in extra})
         expected = candidates.expected_sectors(self.fmt)
         sizes = {key: candidates.sector_size(self.fmt, *key) for key in expected}
-        return stack.stack(cands, expected, sizes, chosen, vote=vote)
+        return stack.stack(cands, expected, sizes, chosen,
+                           vote=vote, soft_flux=soft_flux)
 
     def info_for(self, *names: str) -> List[candidates.SourceInfo]:
         return [i for i in self.sources if not names or i.path.name in names]

@@ -49,10 +49,16 @@ def test_no_sector_good_in_an_input_comes_out_bad(decoded):
 
 def test_two_captures_leave_a_short_re_read_list(decoded):
     """The loop the tool exists for: two dumps, then re-read only what is bad."""
+    two_byte = decoded.stacked('capture_a.scp', 'capture_b.scp',
+                               soft_flux=False)
+    assert two_byte.counts()[stack.UNRESOLVED] == 6
+    assert report.reread_trackspecs(two_byte) == ['c=17-19:h=0']
+
     two = decoded.stacked('capture_a.scp', 'capture_b.scp')
     assert two.counts()[stack.UNRESOLVED] > 0
+    assert two.counts()[stack.UNRESOLVED] < two_byte.counts()[stack.UNRESOLVED]
     specs = report.reread_trackspecs(two)
-    assert specs == ['c=17-19:h=0']
+    assert specs == ['c=18:h=0']
 
     bad_tracks = set(two.bad_sectors())
     three = decoded.stacked()
@@ -68,7 +74,7 @@ def test_a_three_track_retry_capture_finishes_the_merge(decoded, tmp_path: Path)
     same way another full dump would.
     """
     names = ('capture_a.scp', 'capture_b.scp')
-    bad = sorted(set(decoded.stacked(*names).bad_sectors()))
+    bad = sorted(set(decoded.stacked(*names, soft_flux=False).bad_sectors()))
     assert bad == [(17, 0), (18, 0), (19, 0)]
 
     full = next(p for p in decoded.paths if p.name == 'capture_c.scp')
@@ -89,11 +95,20 @@ def test_a_three_track_retry_capture_finishes_the_merge(decoded, tmp_path: Path)
 def test_the_re_read_command_is_valid_greaseweazle_syntax(decoded):
     from diskstack._vendor.greaseweazle.tools.util import TrackSet
 
+    two_byte = decoded.stacked('capture_a.scp', 'capture_b.scp',
+                               soft_flux=False)
+    for spec in report.reread_trackspecs(two_byte):
+        assert str(TrackSet(spec)) == spec
+    assert report.reread_commands(two_byte) == [
+        'gw read retry.scp --tracks=c=17-19:h=0'
+    ]
+
     two = decoded.stacked('capture_a.scp', 'capture_b.scp')
     for spec in report.reread_trackspecs(two):
         assert str(TrackSet(spec)) == spec
-    commands = report.reread_commands(two)
-    assert commands == ['gw read retry.scp --tracks=c=17-19:h=0']
+    assert report.reread_commands(two) == [
+        'gw read retry.scp --tracks=c=18:h=0'
+    ]
 
 
 def test_no_vote_leaves_the_hard_sectors_unresolved(decoded):
