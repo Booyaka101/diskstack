@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.0 - 2026-12-20
+
+- Adds soft-decision flux-transition LLR pulse pooling (`soft_stack_sector()`)
+  as a fallback for sectors that stay unresolved after byte-wise voting when
+  two or more distinct flux revolutions share valid IDAM/DAM timing anchors.
+- Aligns inter-pulse flux deltas across revolutions using the PLL's local
+  bitcell period, tracks per-revolution phase drift and bitcell slips, pools
+  weighted timing densities into a denoised synthetic flux track for
+  `PLLTrack`, and accepts the sector only when `verify_sector()` passes the
+  on-disk CRC or checksum (`method: "soft_flux"`).
+- Adds bounded erasure-list bit-flip decoding over at most 4 lowest-confidence
+  data bitcells (`method: "soft_flux_erasure"`), gated on `verify_sector()`
+  and low total uncertainty to prevent false positives on noisy tracks.
+- Records bitcell LLR `confidence` metrics in `diskstack-report.json` for
+  sectors recovered by soft-flux pooling (null otherwise) and preserves failed
+  sector flux windows in `.diskstack-cache` (cache format version 2).
+
 ## 1.0.1 - 2026-09-27
 
 Documentation and tests only. Nothing in the package changed behaviour.
