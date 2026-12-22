@@ -1,63 +1,69 @@
-# diskstack
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/banner-light.svg">
+    <img alt="diskstack: Merge floppy dumps sector by sector, recover bad reads, and emit exact gw read retry commands." src=".github/assets/banner-light.svg" width="100%">
+  </picture>
+</p>
 
-Merge several dumps of one floppy disk into the best possible image, and get
-told exactly what is still missing.
+<p align="center">
+  <a href="#quick-start"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg">
+    <img alt="Install via PyPI" src=".github/assets/btn-1-light.svg" height="34">
+  </picture></a>
+  <a href="#how-it-decides"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg">
+    <img alt="How it decides" src=".github/assets/btn-2-light.svg" height="34">
+  </picture></a>
+  <a href="https://github.com/Booyaka101/diskstack/releases/tag/v1.1.0"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg">
+    <img alt="Release v1.1.0" src=".github/assets/btn-3-light.svg" height="34">
+  </picture></a>
+</p>
 
-## The loop
+<p align="center">
+  <a href="https://github.com/Booyaka101/diskstack/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/diskstack/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;labelColor=181816&amp;color=1f6f4a"></a>
+  <a href="https://pypi.org/project/diskstack/"><img alt="PyPI" src="https://img.shields.io/pypi/v/diskstack?style=flat-square&amp;label=PYPI&amp;labelColor=181816&amp;color=c24d2c"></a>
+  <a href="https://pypi.org/project/diskstack/"><img alt="Python" src="https://img.shields.io/pypi/pyversions/diskstack?style=flat-square&amp;label=PYTHON&amp;labelColor=181816&amp;color=5c5a54"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/Booyaka101/diskstack?style=flat-square&amp;label=LICENSE&amp;labelColor=181816&amp;color=5c5a54"></a>
+</p>
 
-Read the disk twice, stack the dumps, and diskstack hands you back a
-Greaseweazle command that re-reads only the tracks that are still bad:
+<p align="center">
+  <a href="#quick-start">Quick Start</a>&nbsp;&middot;&nbsp;<a href="#pipeline">Pipeline</a>&nbsp;&middot;&nbsp;<a href="#how-it-decides">How It Decides</a>&nbsp;&middot;&nbsp;<a href="#telemetry">Telemetry</a>&nbsp;&middot;&nbsp;<a href="#reference">Reference</a>
+</p>
 
-```
-$ diskstack disk_a.scp disk_b.scp -o merged.img
+Merge several dumps of one floppy disk into the best possible image, and get told exactly what is still missing. Read the disk twice, stack the dumps, and diskstack hands back a Greaseweazle command that re-reads only the tracks that are still bad.
 
-720 sectors: 714 clean (from 2 files), 6 unresolved
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/demo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/demo-light.svg">
+    <img alt="diskstack terminal replay showing a two-pass floppy recovery loop" src=".github/assets/demo-light.svg" width="100%">
+  </picture>
+</p>
 
-Tracks needing attention
-  cyl  head  clean  voted  unresolved  missing  sector ids still bad
-   17     0      7      0           2        0  4,7
-   18     0      7      0           2        0  4,7
-   19     0      7      0           2        0  4,7
+The loop in that replay re-reads three tracks instead of eighty, so the drive spends seconds on the media rather than minutes. Repeat until the unresolved count reaches zero or stops moving. diskstack reads the report it is about to overwrite, so it tells you whether the new capture recovered sectors or changed nothing. It also keeps the decoded flux, so the second run only decodes the capture you just added: re-running the three-capture merge takes 0.4 seconds against 6.5 the first time. The full session is in [examples/console-session.txt](examples/console-session.txt) and the report it wrote is in [examples/diskstack-report.json](examples/diskstack-report.json).
 
-Re-read just these tracks, then run diskstack again with the new capture added:
-  gw read retry.scp --tracks=c=17-19:h=0
-```
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+    <img alt="" src=".github/assets/divider-light.svg" width="100%">
+  </picture>
+</p>
 
-Three tracks instead of eighty, so the drive spends seconds on the media
-rather than minutes. Feed the new capture back in:
+## Quick Start
 
-```
-$ gw read disk_c.scp --tracks=c=17-19:h=0
-$ diskstack disk_a.scp disk_b.scp disk_c.scp -o merged.img
-
-720 sectors: 714 clean (from 3 files), 6 recovered by vote
-Since the last report: 6 recovered.
-
-Every sector confirmed by CRC. Nothing left to re-read.
-```
-
-That run produced a file byte-identical to the original disk image. Repeat
-until the unresolved count reaches zero or stops moving. diskstack reads the
-report it is about to overwrite, so it tells you which of the two happened:
-either how many sectors the new capture recovered, or that nothing changed and
-another pass at the same settings is unlikely to. It also keeps the decoded
-flux, so the second run only decodes the capture you just added: re-running
-the three-capture merge above takes 0.4 seconds against 6.5 the first time.
-The full session is in
-[examples/console-session.txt](examples/console-session.txt) and the report it
-wrote is in [examples/diskstack-report.json](examples/diskstack-report.json).
-
-## Install
-
-```
+```sh
 pip install diskstack
 ```
 
 Python 3.11 or newer. No hardware, no network, no configuration.
 
-## Use
-
-```
+```sh
 diskstack disk_a.scp disk_b.scp disk_c.img -o merged.img
 ```
 
@@ -68,96 +74,115 @@ Inputs are two or more dumps of the same disk, in any mix of:
 | flux | `.scp` (SuperCard Pro), `.raw` (KryoFlux streams), `.hfe` (HxC) |
 | sector images | `.img`, `.ima`, `.st`, `.adf`, `.imd` |
 
-For KryoFlux, name any one of the per-track stream files and the rest of the
-set is picked up from the directory.
+For KryoFlux, name any one of the per-track stream files and the rest of the set is picked up from the directory.
 
-Output is a sector image: `.img`, `.ima`, `.st`, `.adf` or `.imd`. Flux goes in
-but never comes out. Along with it you get `diskstack-report.json` next to the
-image and the table above on stdout.
+Output is a sector image: `.img`, `.ima`, `.st`, `.adf` or `.imd`. Flux goes in but never comes out. Along with it you get `diskstack-report.json` next to the image and the track table on stdout.
 
-Formats understood are IBM FM and MFM (PC 160K through 2.88M, Atari ST) and
-AmigaDOS MFM. `diskstack --list-formats` prints the list. Detection is
-automatic; `--format ibm.720` overrides it.
+Formats understood are IBM FM and MFM (PC 160K through 2.88M, Atari ST) and AmigaDOS MFM. `diskstack --list-formats` prints the list. Detection is automatic; `--format ibm.720` overrides it.
 
-The exit code is 0 when every sector is confirmed and 2 when something is still
-unresolved, so a retry loop can be scripted.
+Exit code `0` means every sector is confirmed and `2` means something is still unresolved, so a retry loop can be scripted.
 
-## How it decides
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+    <img alt="" src=".github/assets/divider-light.svg" width="100%">
+  </picture>
+</p>
 
-Every sector of every revolution of every input is a separate read attempt.
-Attempts are grouped by the `(cylinder, head, sector id)` in their ID address
-mark, never by where they sit in the flux, because two captures of the same
-disk do not line up: the index phase differs and so does the motor speed.
+## Pipeline
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/pipeline-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/pipeline-light.svg">
+    <img alt="diskstack 5-stage recovery pipeline" src=".github/assets/pipeline-light.svg" width="100%">
+  </picture>
+</p>
+
+## How It Decides
+
+Every sector of every revolution of every input is a separate read attempt. Attempts are grouped by the `(cylinder, head, sector id)` in their ID address mark, never by where they sit in the flux, because two captures of the same disk do not line up: the index phase differs and so does the motor speed.
 
 Per sector, in order:
 
-1. **clean** - an attempt whose own CRC or checksum passes. Taken as is.
-2. **recovered by vote** - no attempt passed, so the attempts get recombined
-   into candidate payloads and the first one that satisfies a check value off
-   the disk wins. Three routes are tried, best evidence first:
-   `majority` votes byte by byte across every attempt, `per_source_majority`
-   collapses each input file to one payload first so a capture with more
-   revolutions cannot outvote the files that read the sector correctly, and
-   `cross_check` tries each individual read as it stands, which is what
-   recovers a sector whose payload was fine and whose own CRC bytes were the
-   damaged part. The CRC bytes came off the same damaged track, so they get
-   voted on too and the voted check value is tried alongside the ones read.
-   Ties go to the dump that read the rest of the disk best. If byte-wise
-   voting still fails and two or more flux revolutions share valid IDAM/DAM
-   timing anchors, diskstack falls back to `soft_flux`: it aligns the raw
-   inter-pulse flux deltas across revolutions, pools weighted timing densities
-   into per-bitcell log-likelihood ratios, synthesises a denoised flux track
-   for the PLL, and accepts the sector only when its CRC passes. If a few
-   marginal bitcells remain ambiguous across all revolutions,
-   `soft_flux_erasure` tries flipping combinations of at most 4
-   lowest-confidence data bitcells and accepts only on a passing CRC. The
-   report says which route it was.
-3. **unresolved** - the vote still failed. The largest cluster of attempts that
-   agree exactly is written out, the sector is listed in the table, and its
-   track goes into the re-read command.
+1. **clean**: an attempt whose own CRC or checksum passes. Taken as is.
+2. **recovered by vote**: no attempt passed, so the attempts get recombined into candidate payloads and the first one that satisfies a check value off the disk wins. Three routes are tried, best evidence first:
+   - `majority` votes byte by byte across every attempt.
+   - `per_source_majority` collapses each input file to one payload first so a capture with more revolutions cannot outvote the files that read the sector correctly.
+   - `cross_check` tries each individual read as it stands, which is what recovers a sector whose payload was fine and whose own CRC bytes were the damaged part. The CRC bytes came off the same damaged track, so they get voted on too and the voted check value is tried alongside the ones read. Ties go to the dump that read the rest of the disk best.
+   - If byte-wise voting still fails and two or more flux revolutions share valid IDAM/DAM timing anchors, diskstack falls back to `soft_flux`: it aligns the raw inter-pulse flux deltas across revolutions, pools weighted timing densities into per-bitcell log-likelihood ratios, synthesises a denoised flux track for the PLL, and accepts the sector only when its CRC passes.
+   - If a few marginal bitcells remain ambiguous across all revolutions, `soft_flux_erasure` tries flipping combinations of at most 4 lowest-confidence data bitcells and accepts only on a passing CRC. The report says which route it was.
+3. **unresolved**: the vote still failed. The largest cluster of attempts that agree exactly is written out, the sector is listed in the table, and its track goes into the re-read command.
 
-A sector that is good in any input is never worse in the output. There is a
-test for that.
+A sector that is good in any input is never worse in the output. There is a test for that.
 
-Only a handful of reconstructions are tried, deliberately. A CRC16 accepts the
-wrong payload once in 65536 tries, so every extra candidate thrown at the check
-value buys recovery at the price of a small chance of confidently writing out
-garbage. Three routes that each mean something beats a brute-force sweep over
-the contested bytes.
+Only a handful of reconstructions are tried, deliberately. A CRC16 accepts the wrong payload once in 65536 tries, so every extra candidate thrown at the check value buys recovery at the price of a small chance of confidently writing out garbage. Three routes that each mean something beats a brute-force sweep over the contested bytes.
 
-The check value has to come off the disk, which means a stack of only sector
-images can never reach step 2. `.img` and `.adf` files carry data and nothing
-to verify it with, so identical bytes in two images prove only that both dumps
-read the same thing. Mixing in one flux capture is what gives the vote
-something to check against.
+The check value has to come off the disk, which means a stack of only sector images can never reach step 2. `.img` and `.adf` files carry data and nothing to verify it with, so identical bytes in two images prove only that both dumps read the same thing. Mixing in one flux capture is what gives the vote something to check against.
 
-That distinction runs through the whole report. A sector is `verified` when
-some read of it satisfied a check value off the disk, and a merge of sector
-images alone never gets that, so the closing line says the sectors came from
-inputs that carry no check value instead of claiming a CRC confirmed them. A
-sector is `contested` when two dumps both looked good and held different
-bytes. Nothing in a sector image can arbitrate that, so diskstack keeps the
-best-ranked dump's copy, prints which sectors it happened to, and leaves the
-judgement to you. It is what deliberate weak bits look like, and also what two
-dumps of two different disks look like.
+That distinction runs through the whole report. A sector is `verified` when some read of it satisfied a check value off the disk, and a merge of sector images alone never gets that, so the closing line says the sectors came from inputs that carry no check value instead of claiming a CRC confirmed them. A sector is `contested` when two dumps both looked good and held different bytes. Nothing in a sector image can arbitrate that, so diskstack keeps the best-ranked dump's copy, prints which sectors it happened to, and leaves the judgement to you. It is what deliberate weak bits look like, and also what two dumps of two different disks look like.
 
-A sector the merge could not confirm is marked `unstable` if one capture read
-it two different ways across its own revolutions. That is what weak bits look
-like, and they are usually deliberate, so more passes over the disk will not
-settle them. The stdout note says so next to the re-read command. Two `--pll`
-settings reading one revolution two ways is a different thing, a decode that
-went marginal rather than a disk that moved, and does not count.
+A sector the merge could not confirm is marked `unstable` if one capture read it two different ways across its own revolutions. That is what weak bits look like, and they are usually deliberate, so more passes over the disk will not settle them. The stdout note says so next to the re-read command. Two `--pll` settings reading one revolution two ways is a different thing, a decode that went marginal rather than a disk that moved, and does not count.
 
-Sectors Greaseweazle filled with `-=[BAD SECTOR]=-` are treated as failed
-reads, not as data, so a `.img` from an earlier bad session still contributes
-its good sectors. `--keep-filler` turns that off.
+Sectors Greaseweazle filled with `-=[BAD SECTOR]=-` are treated as failed reads, not as data, so a `.img` from an earlier bad session still contributes its good sectors. `--keep-filler` turns that off.
 
-A truncated `.img` or `.adf` contributes only the sectors the file actually
-holds bytes for. The readers pad a short image out to the format's length and
-mark every sector they invented as CRC-clean, so without that check a dump that
-stopped halfway would win the merge with 512 bytes of nothing per sector.
+A truncated `.img` or `.adf` contributes only the sectors the file actually holds bytes for. The readers pad a short image out to the format's length and mark every sector they invented as CRC-clean, so without that check a dump that stopped halfway would win the merge with 512 bytes of nothing per sector.
 
-## Options
+### Pass 1 vs Pass 2
+
+```diff
+- $ diskstack disk_a.scp disk_b.scp -o merged.img
+- 720 sectors: 714 clean (from 2 files), 6 unresolved
+-   cyl 17-19, head 0: sector ids 4,7 still bad
+-   gw read retry.scp --tracks=c=17-19:h=0
+- exit 2
++ $ gw read disk_c.scp --tracks=c=17-19:h=0
++ $ diskstack disk_a.scp disk_b.scp disk_c.scp -o merged.img
++ 720 sectors: 714 clean (from 3 files), 6 recovered by vote
++ Since the last report: 6 recovered.
++ Every sector confirmed by CRC. Nothing left to re-read.
++ exit 0
+```
+
+That second run produced a file byte-identical to the original disk image.
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+    <img alt="" src=".github/assets/divider-light.svg" width="100%">
+  </picture>
+</p>
+
+## Telemetry
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/metrics-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/metrics-light.svg">
+    <img alt="Measured telemetry from the ibm.360 three-capture fixture" src=".github/assets/metrics-light.svg" width="100%">
+  </picture>
+</p>
+
+### Validation, honestly
+
+The three-capture test builds genuine SuperCard Pro flux from a real PC floppy image, damages each capture a different way, gives each its own index phase and its own motor speed within 1.5 percent, and asserts the merged output is byte-identical to the original. The AmigaDOS codec gets the same treatment one track at a time, since the fixture disk is a PC one. That is a real decode of real flux through Greaseweazle's own decoders, but the damage is synthetic. It has not yet been run against dumps of a genuinely deteriorated disk.
+
+If you have a disk that needs several passes, I would like to see the report. Open an issue with the `diskstack-report.json` and what the disk is.
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+    <img alt="" src=".github/assets/divider-light.svg" width="100%">
+  </picture>
+</p>
+
+## Reference
+
+<details>
+<summary><strong>CLI Options, PLL Tuning, and Cache</strong></summary>
 
 ```
   -o, --output PATH               Merged sector image to write (.img, .ima,
@@ -199,37 +224,24 @@ stopped halfway would win the merge with 512 bytes of nothing per sector.
   -h, --help                      Show this message and exit.
 ```
 
-Decoding flux is the slow part, so it runs one track per core by default. A
-three-capture 40-cylinder merge takes about six seconds on eight cores against
-half a minute on one. `--jobs 1` forces the single-process path, which is also
-what happens automatically if the worker pool cannot start.
+Decoding flux is the slow part, so it runs one track per core by default. A three-capture 40-cylinder merge takes about six seconds on eight cores against half a minute on one. `--jobs 1` forces the single-process path, which is also what happens automatically if the worker pool cannot start.
 
-`--pll` is worth knowing about. Repeating it decodes each flux capture several
-ways, and since two PLL settings disagree about different marginal bitcells,
-they become independent attempts that the vote can use:
+`--pll` is worth knowing about. Repeating it decodes each flux capture several ways, and since two PLL settings disagree about different marginal bitcells, they become independent attempts that the vote can use:
 
-```
+```sh
 diskstack a.scp b.scp -o merged.img --pll period=5:phase=60 --pll lowpass=1.5
 ```
 
 It applies to every flux container, `.scp`, `.raw` and `.hfe` alike.
 
-Decoded flux is kept in `.diskstack-cache` beside the output, along with the
-detected disk format, so a re-run only pays for the captures it has not seen.
-An entry is named for a hash of the input's bytes and of every setting that
-changes the decode, which means a fresh dump written over the same filename is
-a new entry rather than a stale hit, and a capture that moved or was renamed
-still counts as one it has seen. `--cache DIR` puts it somewhere else,
-`--no-cache` turns it off, and deleting the directory costs nothing but the
-next decode. It drops its least recently used entries once it passes 512 MB;
-three captures of a 360K disk take 377 KB.
+Decoded flux is kept in `.diskstack-cache` beside the output, along with the detected disk format, so a re-run only pays for the captures it has not seen. An entry is named for a hash of the input's bytes and of every setting that changes the decode, which means a fresh dump written over the same filename is a new entry rather than a stale hit, and a capture that moved or was renamed still counts as one it has seen. `--cache DIR` puts it somewhere else, `--no-cache` turns it off, and deleting the directory costs nothing but the next decode. It drops its least recently used entries once it passes 512 MB; three captures of a 360K disk take 377 KB.
 
-## The report
+</details>
 
-`diskstack-report.json` carries one entry per sector of the disk: its status,
-how many attempts it got, how many agreed, and which file and revolution each
-contributing read came from. Plus per-input totals and the re-read trackspecs.
-`schema` is versioned and starts at 1.
+<details>
+<summary><strong>The JSON Report (diskstack-report.json)</strong></summary>
+
+`diskstack-report.json` carries one entry per sector of the disk: its status, how many attempts it got, how many agreed, and which file and revolution each contributing read came from. Plus per-input totals and the re-read trackspecs. `schema` is versioned and starts at 1.
 
 ```json
 {
@@ -242,23 +254,11 @@ contributing read came from. Plus per-input totals and the re-read trackspecs.
 }
 ```
 
-`method` names the route that rebuilt a recovered sector and is null for any
-other status. `confidence` holds bitcell LLR metrics (`mean_llr`, `min_llr`,
-`low_confidence_bits`, `erasure_flips`, `revolutions_used`) when a sector was
-recovered by `soft_flux` or `soft_flux_erasure`, and is null otherwise.
-`discarded` counts attempts thrown away because they decoded to
-the wrong length for the sector. `verified` and `contested` are the two above,
-and `totals` counts both across the disk.
+`method` names the route that rebuilt a recovered sector and is null for any other status. `confidence` holds bitcell LLR metrics (`mean_llr`, `min_llr`, `low_confidence_bits`, `erasure_flips`, `revolutions_used`) when a sector was recovered by `soft_flux` or `soft_flux_erasure`, and is null otherwise. `discarded` counts attempts thrown away because they decoded to the wrong length for the sector. `verified` and `contested` are the two flags described above, and `totals` counts both across the disk.
 
-`since_last_report` holds the `recovered`, `lost` and `still_bad` counts
-against the report this run replaced, or null on the first run and whenever
-the old report covers a different set of sectors. Each input carries `cached`,
-saying whether its sectors were decoded on this run or reused from an earlier
-one.
+`since_last_report` holds the `recovered`, `lost` and `still_bad` counts against the report this run replaced, or null on the first run and whenever the old report covers a different set of sectors. Each input carries `cached`, saying whether its sectors were decoded on this run or reused from an earlier one.
 
-`reread` is what stdout ends with, in a form another tool can use.
-`tracks` holds Greaseweazle `--tracks=` specs covering every sector still
-unresolved or missing, and `commands` the full `gw read` lines built from them:
+`reread` is what stdout ends with, in a form another tool can use. `tracks` holds Greaseweazle `--tracks=` specs covering every sector still unresolved or missing, and `commands` the full `gw read` lines built from them:
 
 ```json
 "reread": {
@@ -267,35 +267,21 @@ unresolved or missing, and `commands` the full `gw read` lines built from them:
 }
 ```
 
-Heads whose bad cylinders match share one spec. Otherwise each head gets its
-own, and the commands number their files off `--retry-name` (`retry1.scp`,
-`retry2.scp`) so one pass does not overwrite the other. Both
-lists are empty once nothing is left to re-read. Contested sectors are never in
-them, because they already read clean and another pass cannot pick a side.
+Heads whose bad cylinders match share one spec. Otherwise each head gets its own, and the commands number their files off `--retry-name` (`retry1.scp`, `retry2.scp`) so one pass does not overwrite the other. Both lists are empty once nothing is left to re-read. Contested sectors are never in them, because they already read clean and another pass cannot pick a side.
 
-## What it does not do
+</details>
 
-v1 is deliberately narrow. No GCR, so no Apple II and no Commodore. No writing
-flux back out. No hardware access, so nothing here talks to a Greaseweazle
-or a KryoFlux. No copy-protection preservation: this produces sector images,
-which is the wrong container for weak bits and long tracks. No network calls.
+<details>
+<summary><strong>What It Does Not Do</strong></summary>
 
-## Validation, honestly
+v1 is deliberately narrow. No GCR, so no Apple II and no Commodore. No writing flux back out. No hardware access, so nothing here talks to a Greaseweazle or a KryoFlux. No copy-protection preservation: this produces sector images, which is the wrong container for weak bits and long tracks. No network calls.
 
-The three-capture test builds genuine SuperCard Pro flux from a real PC floppy
-image, damages each capture a different way, gives each its own index phase and
-its own motor speed within 1.5 percent, and asserts the merged output is
-byte-identical to the original. The AmigaDOS codec gets the same treatment one
-track at a time, since the fixture disk is a PC one. That is a real decode of
-real flux through Greaseweazle's own decoders, but the damage is synthetic. It
-has not yet been run against dumps of a genuinely deteriorated disk.
+</details>
 
-If you have a disk that needs several passes, I would like to see the report.
-Open an issue with the `diskstack-report.json` and what the disk is.
+<details>
+<summary><strong>Tests and Development</strong></summary>
 
-## Tests
-
-```
+```sh
 pip install -e ".[dev]"
 python tests/fixtures/make_fixtures.py     # downloads 360 KB, writes 55 MB
 python -m pytest tests -q
@@ -304,17 +290,15 @@ ruff check .
 
 The fixture builder needs the network once. Everything else runs offline.
 
-## Built on Greaseweazle
+</details>
 
-The flux and sector decoders are [Greaseweazle's](
-https://github.com/keirf/greaseweazle), vendored under
-`diskstack/_vendor/greaseweazle` because Greaseweazle is not published on PyPI.
-It is public domain under the Unlicense. `tools/vendor.py` regenerates the tree
-from a pinned commit and applies every local change; `NOTICE` lists them.
+<details>
+<summary><strong>Built on Greaseweazle and License</strong></summary>
 
-Runtime dependencies are `click`, `bitarray` and `crcmod`. The last two are
-what the vendored decoders need.
+The flux and sector decoders are [Greaseweazle's](https://github.com/keirf/greaseweazle), vendored under `diskstack/_vendor/greaseweazle` because Greaseweazle is not published on PyPI. It is public domain under the Unlicense. `tools/vendor.py` regenerates the tree from a pinned commit and applies every local change; `NOTICE` lists them.
 
-## License
+Runtime dependencies are `click`, `bitarray` and `crcmod`. The last two are what the vendored decoders need.
 
-MIT. See `LICENSE`, and `NOTICE` for the vendored code.
+**License:** MIT. See `LICENSE`, and `NOTICE` for the vendored code.
+
+</details>

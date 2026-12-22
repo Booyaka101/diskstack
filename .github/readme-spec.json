@@ -1,0 +1,68 @@
+{
+  "title": "diskstack",
+  "repo_slug": "diskstack",
+  "category": "DATA RECOVERY / FLUX",
+  "meta_right": "v1.1.0 · PYTHON 3.11+ · MIT",
+  "tagline": "Merge floppy dumps sector by sector, recover bad reads, and emit exact gw read retry commands.",
+  "schematic": "radar",
+  "status": "ok",
+  "metrics": [
+    ["INPUTS", "SCP, RAW, HFE, IMG"],
+    ["RECOVERY", "Vote + soft-flux LLR"],
+    ["FORMATS", "IBM FM/MFM + Amiga"],
+    ["RUNTIME", "Python 3.11+ · 3 deps"]
+  ],
+  "buttons": [
+    {"label": "INSTALL VIA PYPI", "primary": true},
+    {"label": "HOW IT DECIDES"},
+    {"label": "RELEASE V1.1.0"}
+  ],
+  "pipeline": [
+    {
+      "title": "Ingest",
+      "lines": [".scp .raw .hfe", ".img .ima .st .adf .imd"]
+    },
+    {
+      "title": "Decode + Cache",
+      "lines": ["PLL per track & rev", ".diskstack-cache v2"]
+    },
+    {
+      "title": "Group by ID",
+      "lines": ["(cyl, head, sec_id)", "ignore phase & speed"]
+    },
+    {
+      "title": "Verify + Recover",
+      "accent": true,
+      "lines": ["clean -> byte vote", "soft-flux LLR + flip"]
+    },
+    {
+      "title": "Emit + Retry",
+      "lines": ["image + report.json", "gw read --tracks="]
+    }
+  ],
+  "telemetry_chart": {
+    "subtitle": "IBM.360 3-CAPTURE FIXTURE",
+    "rows": [
+      {"label": "Pass 1 clean (2 SCPs)", "pct": 0.992, "value": "714 / 720 sectors", "tone": "neutral"},
+      {"label": "Pass 2 verified (+retry)", "pct": 1.0, "value": "720 / 720 (6 voted)", "tone": "forest"},
+      {"label": "Retry track scope", "pct": 0.05, "value": "3 / 80 tracks (3.8%)", "tone": "accent"},
+      {"label": "Cached re-run (2/3 hit)", "pct": 0.062, "value": "0.4 s vs 6.5 s", "tone": "forest"}
+    ]
+  },
+  "demo": {
+    "title": "diskstack · bash",
+    "lines": [
+      {"kind": "cmd", "text": "diskstack disk_a.scp disk_b.scp -o merged.img"},
+      {"kind": "out", "text": "720 sectors: 714 clean (from 2 files), 6 unresolved"},
+      {"kind": "accent", "text": "  gw read retry.scp --tracks=c=17-19:h=0"},
+      {"kind": "dim", "text": "# exit 2 -> re-read only 3 tracks instead of 80"},
+      {"kind": "cmd", "text": "diskstack disk_a.scp disk_b.scp disk_c.scp -o merged.img"},
+      {"kind": "out", "text": "720 sectors: 714 clean (from 3 files), 6 recovered by vote"},
+      {"kind": "ok", "text": "Every sector confirmed by CRC. Nothing left to re-read."}
+    ]
+  },
+  "telemetry": {
+    "github_release": true,
+    "pypi": "diskstack"
+  }
+}
