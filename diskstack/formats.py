@@ -87,6 +87,15 @@ def gcr_track_spec(tdef) -> Tuple[str, List[int]]:
     raise DiskStackError(f'Not a GCR track definition: {type(tdef).__name__}')
 
 
+def _gcr_track_order(fmt: gw_codec.DiskDef) -> List[Tuple[int, int]]:
+    """Track order in a flat GCR image: head-major for 1571, cyl-major else."""
+    tracks = fmt.tracks
+    if (isinstance(fmt.track_map.get((0, 0)), c64_gcr.C64GCRDef)
+            and fmt.heads == 2):
+        return [(c, h) for h in tracks.heads for c in tracks.cyls]
+    return [(c, h) for c in tracks.cyls for h in tracks.heads]
+
+
 class GCRImage:
     """Pure-Python reader/writer for .d64, .d71, .do, .po and .dsk images.
 
@@ -101,15 +110,11 @@ class GCRImage:
         self.filename = name
         self.fmt = fmt
         self.kind = kind
-        self.sequential = (kind == 'd71')
         self.to_track: Dict[Tuple[int, int], GCRTrack] = {}
         self.data_size = 0
 
     def track_list(self) -> List[Tuple[int, int]]:
-        tracks = self.fmt.tracks
-        if self.sequential:
-            return [(c, h) for h in tracks.heads for c in tracks.cyls]
-        return [(c, h) for c in tracks.cyls for h in tracks.heads]
+        return _gcr_track_order(self.fmt)
 
     def get_track(self, cyl: int, head: int) -> Optional[GCRTrack]:
         return self.to_track.get((cyl, head))
@@ -289,13 +294,13 @@ def _format_geometry(name: str) -> Optional[Geometry]:
 def match_geometry(geom: Geometry) -> Optional[str]:
     """Name of the supported format matching ``geom`` exactly, if any."""
     if geom.codec == gcr.C64_GCR:
-        if geom.heads == 2 and geom.cyls <= 35:
+        if geom.heads == 2:
             return 'commodore.1571'
-        if geom.heads == 1 and geom.cyls <= 40:
+        if geom.heads == 1:
             return 'commodore.1541'
         return None
     if geom.codec == gcr.APPLE2_GCR:
-        if geom.heads == 1 and geom.cyls <= 35 and geom.nsec == 16:
+        if geom.heads == 1 and geom.nsec == 16:
             return 'apple2.appledos.140'
         return None
     for name in supported_formats():
@@ -636,14 +641,7 @@ def _write_gcr_image(path: Path, fmt: gw_codec.DiskDef,
                      data: Dict[Tuple[int, int], Dict[int, bytes]]) -> None:
     """Write a pure-Python flat GCR sector image (.d64/.d71/.do/.po/.dsk)."""
     check_output_format(path, fmt)
-    kind = path.suffix.lower().lstrip('.')
-    tracks = fmt.tracks
-    if kind == 'd71' or (
-            fmt.heads == 2
-            and isinstance(fmt.track_map.get((0, 0)), c64_gcr.C64GCRDef)):
-        order = [(c, h) for h in tracks.heads for c in tracks.cyls]
-    else:
-        order = [(c, h) for c in tracks.cyls for h in tracks.heads]
+    order = _gcr_track_order(fmt)
     # Standard 1541 .d64 images are 35 tracks (174,848 bytes) unless tracks
     # 35-39 actually hold sector data (40-track 196,608-byte image).
     if (isinstance(fmt.track_map.get((0, 0)), c64_gcr.C64GCRDef)

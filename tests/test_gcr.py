@@ -566,10 +566,18 @@ def test_d71_sequential_double_sided_and_flux_detection(tmp_path: Path):
     assert '1366 sectors: 1366 clean' in res.output
     assert out.read_bytes() == raw_d71
 
-    # Double-sided C64 flux auto-detects as commodore.1571.
+    # Double-sided C64 flux auto-detects as commodore.1571, even when a
+    # 40-track drive captured extra unformatted cylinders beyond track 34.
     scp_path = _write_c64_scp(tmp_path / 'disk1571.scp', tracks, 0, (),
                               cyls=4, heads=2, revs=1)
     assert formats.detect_format([scp_path])[0] == 'commodore.1571'
+    assert formats.match_geometry(
+        formats.Geometry(40, 2, 21, 256, codec=gcr.C64_GCR)) == 'commodore.1571'
+    assert formats.match_geometry(
+        formats.Geometry(42, 1, 21, 256, codec=gcr.C64_GCR)) == 'commodore.1541'
+    assert formats.match_geometry(
+        formats.Geometry(40, 1, 16, 256, codec=gcr.APPLE2_GCR)
+    ) == 'apple2.appledos.140'
 
 
 def test_truncated_gcr_images_and_filler_handling(tmp_path: Path):

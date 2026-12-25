@@ -296,9 +296,9 @@ def decode_c64_track(raw: PLLTrack, cyl: int, head: int, nsec: int,
     for hdr_offs in bits.search(C64_SECTOR_SYNC):
         # Header: 8 bytes (=10 bytes GCR): 0x08, csum, sec, track, id[2], gap[2]
         offs = hdr_offs + 10
-        raw_hdr = bits[offs:offs + 10 * 8].tobytes()
-        if len(raw_hdr) != 10:
+        if offs + 80 > len(bits):
             continue
+        raw_hdr = bits[offs:offs + 80].tobytes()
         hdr, hdr_valid = _decode_c64_gcr_checked(raw_hdr, check_bytes=6)
         if not hdr_valid or hdr[0] != 0x08:
             continue
@@ -317,9 +317,9 @@ def decode_c64_track(raw: PLLTrack, cyl: int, head: int, nsec: int,
 
         # Data block: 260 bytes (=325 bytes GCR): 0x07, data[256], csum, gap[2]
         data_start = dat_pos + 10
-        raw_dat = bits[data_start:data_start + 260 * 10].tobytes()
-        if len(raw_dat) != 325:
+        if data_start + 2600 > len(bits):
             continue
+        raw_dat = bits[data_start:data_start + 2600].tobytes()
         sec, dat_valid = _decode_c64_gcr_checked(raw_dat, check_bytes=258)
         payload = sec[1:257]
         check = sec[257:258]
@@ -351,9 +351,9 @@ def decode_apple2_track(raw: PLLTrack, cyl: int, head: int, nsec: int,
 
     for hdr_offs in bits.search(APPLE2_ADDR_SYNC):
         offs = hdr_offs + 3 * 8
-        raw_hdr = bits[offs:offs + 8 * 8].tobytes()
-        if len(raw_hdr) != 8:
+        if offs + 64 > len(bits):
             continue
+        raw_hdr = bits[offs:offs + 64].tobytes()
         if any((b & 0xaa) != 0xaa for b in raw_hdr):
             continue
         vol_id, trk_id, sec_id, hdr_csum = decode_apple2_4a4(raw_hdr)

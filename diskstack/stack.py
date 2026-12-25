@@ -227,6 +227,17 @@ def _all_positions_confirmed(voted: bytes,
     return True
 
 
+def _mark_voted(res: Resolution, data: bytes, method: str,
+                matched: Sequence[Candidate],
+                fallback: Sequence[Candidate]) -> Resolution:
+    """Record a verified tier-2 voted recovery on ``res``."""
+    res.data, res.status, res.method = data, VOTED, method
+    res.verified = True
+    res.agreement = len(matched)
+    res.sources = [Contribution(c.source, c.rev) for c in matched or fallback]
+    return res
+
+
 def _vote_c64(usable: Sequence[Candidate],
               res: Resolution) -> Optional[Resolution]:
     """Vote on Commodore GCR payloads with >=2 read confirmation on data+csum."""
@@ -245,13 +256,8 @@ def _vote_c64(usable: Sequence[Candidate],
             continue
         if any(verify_sector(C64_GCR, mark, data, check)
                for mark, check in confirmed_trials):
-            res.data, res.status, res.method = data, VOTED, method
-            res.verified = True
             matched = [c for c in usable if c.data == data]
-            res.agreement = len(matched)
-            res.sources = [Contribution(c.source, c.rev)
-                           for c in matched or usable]
-            return res
+            return _mark_voted(res, data, method, matched, usable)
     return None
 
 
@@ -282,13 +288,8 @@ def _vote_apple2(usable: Sequence[Candidate],
             continue
         decoded, status = decode_apple2_nibbles(nibbles)
         if status == 0 and verify_sector(APPLE2_GCR, mark, decoded, nibbles):
-            res.data, res.status, res.method = decoded, VOTED, method
-            res.verified = True
             matched = [c for c in nibbled if c.check == nibbles]
-            res.agreement = len(matched)
-            res.sources = [Contribution(c.source, c.rev)
-                           for c in matched or nibbled]
-            return res
+            return _mark_voted(res, decoded, method, matched, nibbled)
 
     # Cross-check torn checksum byte: require >=2 distinct reads on both the
     # 342-byte body and the trailing checksum nibble.
@@ -317,14 +318,9 @@ def _vote_apple2(usable: Sequence[Candidate],
             decoded, status = decode_apple2_nibbles(nibbles)
             if status == 0 and verify_sector(
                     APPLE2_GCR, mark, decoded, nibbles):
-                res.data, res.status, res.method = decoded, VOTED, METHODS[2]
-                res.verified = True
                 matched = [c for c in nibbled
                            if c.check[:APPLE2_NIBBLE_LEN - 1] == b]
-                res.agreement = len(matched)
-                res.sources = [Contribution(c.source, c.rev)
-                               for c in matched or nibbled]
-                return res
+                return _mark_voted(res, decoded, METHODS[2], matched, nibbled)
     return None
 
 
@@ -413,13 +409,8 @@ def resolve(key: Tuple[int, int, int], size: int,
             for method, data in reconstructions(usable):
                 if any(verify_sector(codec, mark, data, check)
                        for mark, check in trials):
-                    res.data, res.status, res.method = data, VOTED, method
-                    res.verified = True
                     matched = [c for c in usable if c.data == data]
-                    res.agreement = len(matched)
-                    res.sources = [Contribution(c.source, c.rev)
-                                   for c in matched or usable]
-                    return res
+                    return _mark_voted(res, data, method, matched, usable)
 
         # Soft-decision flux pooling fallback: disabled for GCR codecs whose
         # narrow checksums (6-bit/8-bit) invite false positives under bit-flip
