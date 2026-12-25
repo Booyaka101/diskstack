@@ -24,9 +24,12 @@ from typing import (Callable, Dict, Iterator, List, Optional, Sequence,
 from diskstack._vendor.greaseweazle import error as gw_error
 from diskstack._vendor.greaseweazle.codec import codec as gw_codec
 from diskstack._vendor.greaseweazle.codec.amiga import amigados
+from diskstack._vendor.greaseweazle.codec.apple2 import apple2_gcr
+from diskstack._vendor.greaseweazle.codec.commodore import c64_gcr
 from diskstack._vendor.greaseweazle.codec.ibm import ibm
 from diskstack._vendor.greaseweazle.track import PLL, PLLRevolution, PLLTrack
 
+from diskstack import gcr
 from diskstack.errors import DiskStackError
 from diskstack.filler import is_filler
 from diskstack.soft_flux import (SectorFlux, build_timing_index,
@@ -35,6 +38,9 @@ from diskstack.soft_flux import (SectorFlux, build_timing_index,
 IBM_FM = 'ibm.fm'
 IBM_MFM = 'ibm.mfm'
 AMIGA = 'amiga'
+C64_GCR = gcr.C64_GCR
+APPLE2_GCR = gcr.APPLE2_GCR
+GCR_CODECS = gcr.GCR_CODECS
 
 _IBM_MODE = {ibm.Mode.FM: IBM_FM, ibm.Mode.MFM: IBM_MFM}
 
@@ -42,11 +48,29 @@ _IBM_MODE = {ibm.Mode.FM: IBM_FM, ibm.Mode.MFM: IBM_MFM}
 def verify_sector(codec: str, mark: int, data: bytes, check: bytes) -> bool:
     """True if ``check`` is the correct check value for ``data``.
 
-    ``check`` is the trailing CRC/checksum exactly as it came off the disk, so
-    this answers "would a drive have accepted this sector?" for a payload that
-    diskstack has reconstructed rather than read.
+    ``check`` is the trailing CRC/checksum (or raw 343-byte Apple II 6-and-2
+    nibble stream) exactly as it came off the disk, so this answers "would a
+    drive have accepted this sector?" for a payload that diskstack has
+    reconstructed rather than read.
     """
     if not check:
+        return False
+    if codec == C64_GCR:
+        return (len(check) == 1 and len(data) == gcr.SECTOR_SIZE
+                and gcr.c64_xor_checksum(data) == check[0])
+    if codec == APPLE2_GCR:
+        if len(check) == gcr.APPLE2_NIBBLE_LEN:
+            decoded, status = gcr.decode_apple2_nibbles(check)
+            if status != 0:
+                return False
+            if len(data) == gcr.SECTOR_SIZE:
+                return decoded == data
+            return not data or data == check
+        if len(data) == gcr.APPLE2_NIBBLE_LEN and len(check) == 1:
+            if check != data[-1:]:
+                return False
+            _, status = gcr.decode_apple2_nibbles(data)
+            return status == 0
         return False
     if codec == AMIGA:
         return check == struct.pack('>I', amigados.checksum(data))
@@ -250,6 +274,23 @@ def track_candidates(image, fmt: gw_codec.DiskDef, cyl: int, head: int,
     flux = image.get_track(cyl, head)
     if flux is None:
         return []
+    tdef = fmt.track_map.get((cyl, head))
+    if isinstance(tdef, c64_gcr.C64GCRDef):
+        cued = _cue_flux(flux, revs)
+        raw = PLLTrack(time_per_rev=gcr.C64_TIME_PER_REV, clock=tdef.clock,
+                       data=cued, pll=pll,
+                       lowpass_thresh=gcr.C64_LOWPASS_THRESH)
+        info.revolutions = max(info.revolutions, len(raw.revolutions))
+        return list(gcr.decode_c64_track(raw, cyl, head, tdef.secs,
+                                         source, info))
+    if isinstance(tdef, apple2_gcr.Apple2GCRDef):
+        cued = _cue_flux(flux, revs)
+        raw = PLLTrack(time_per_rev=gcr.APPLE2_TIME_PER_REV, clock=tdef.clock,
+                       data=cued, pll=pll,
+                       lowpass_thresh=gcr.APPLE2_LOWPASS_THRESH)
+        info.revolutions = max(info.revolutions, len(raw.revolutions))
+        return list(gcr.decode_apple2_track(raw, cyl, head, len(tdef.secs),
+                                            source, info))
     proto = fmt.mk_track(cyl, head)
     if proto is None:
         return []
@@ -280,6 +321,8 @@ def flux_candidates(image, fmt: gw_codec.DiskDef, source: Path,
 
 def _img_layout(track) -> List[Tuple[int, int]]:
     """(sector id, byte length) in the order a raw sector image stores them."""
+    if hasattr(track, 'sec_order'):
+        return [(sec_id, gcr.SECTOR_SIZE) for sec_id in track.sec_order]
     if isinstance(track, amigados.AmigaDOS):
         return [(i, 512) for i in range(track.nsec)]
     bps = getattr(track, 'img_bps', None)
@@ -295,6 +338,7 @@ def backed_by_file(image, fmt: gw_codec.DiskDef,
     every fabricated sector marked CRC-clean, so without this a truncated dump
     would win the merge outright with 512 bytes of nothing.
     """
+    eff_size = getattr(image, 'data_size', size)
     order = image.track_list() if hasattr(image, 'track_list') else None
     out, pos = set(), 0
     for cyl, head in order or track_list(fmt):
@@ -302,7 +346,7 @@ def backed_by_file(image, fmt: gw_codec.DiskDef,
         if track is None:
             continue
         for sec_id, length in _img_layout(track):
-            if pos + length <= size:
+            if pos + length <= eff_size:
                 out.add((cyl, head, sec_id))
             pos += length
     return out
@@ -314,6 +358,22 @@ def _image_track_candidates(track, cyl: int, head: int, source: Path,
                             ) -> Iterator[Candidate]:
     def present(sec_id: int) -> bool:
         return backed is None or (cyl, head, sec_id) in backed
+
+    if hasattr(track, 'sec_order'):
+        for sec_id in track.sec_order:
+            if not present(sec_id) or sec_id not in track.sectors:
+                continue
+            data = bytes(track.sectors[sec_id])
+            err = track.errors.get(sec_id)
+            err_ok = err is None or err in (0x00, 0x01)
+            ok = err_ok and not (detect_filler and is_filler(data))
+            info.candidates += 1
+            info.good += ok
+            yield Candidate(cyl=cyl, head=head, sec_id=sec_id, data=data,
+                            id_crc_ok=err_ok, data_crc_ok=ok, source=source,
+                            rev=0, codec=track.codec, check=b'',
+                            mark=0x07 if track.codec == C64_GCR else 0xad)
+        return
 
     if isinstance(track, amigados.AmigaDOS):
         for sec_id, sec in enumerate(track.sector):
@@ -351,9 +411,9 @@ def image_candidates(image, fmt: gw_codec.DiskDef, source: Path,
     """Every sector of an already-decoded image, filler counted as unread.
 
     Decoded images carry no CRC, so a sector is trusted unless the format can
-    say otherwise (IMD's error flag) or it holds Greaseweazle's bad-sector
-    filler.  With no check value, these attempts can never confirm a voted
-    reconstruction -- only supply bytes to vote on.
+    say otherwise (IMD's error flag, or a D64/D71 error-byte tail) or it holds
+    Greaseweazle's bad-sector filler.  With no check value, these attempts can
+    never confirm a voted reconstruction -- only supply bytes to vote on.
 
     ``raw_size`` is the file's size for the flat formats, where the tail of a
     short file is padding rather than data.
@@ -361,7 +421,8 @@ def image_candidates(image, fmt: gw_codec.DiskDef, source: Path,
     info.revolutions = 1
     backed = (None if raw_size is None
               else backed_by_file(image, fmt, raw_size))
-    for cyl, head in track_list(fmt):
+    order = image.track_list() if hasattr(image, 'track_list') else None
+    for cyl, head in order or track_list(fmt):
         track = image.get_track(cyl, head)
         if track is None:
             continue
@@ -374,10 +435,30 @@ def track_list(fmt: gw_codec.DiskDef) -> List[Tuple[int, int]]:
     return [(t.cyl, t.head) for t in fmt.tracks]
 
 
-def expected_sectors(fmt: gw_codec.DiskDef) -> List[Tuple[int, int, int]]:
-    """Every (cyl, head, sec_id) the format says the disk should hold."""
+def expected_sectors(fmt: gw_codec.DiskDef,
+                     cands: Optional[Sequence[Candidate]] = None
+                     ) -> List[Tuple[int, int, int]]:
+    """Every (cyl, head, sec_id) the format says the disk should hold.
+
+    For 40-track ``commodore.1541`` definitions, cylinders 35-39 are optional
+    extended tracks: when ``cands`` is provided and contains no read attempts
+    beyond cylinder 34, only the standard 35 tracks (683 sectors) are expected.
+    """
+    tracks = track_list(fmt)
+    if (cands is not None
+            and isinstance(fmt.track_map.get((0, 0)), c64_gcr.C64GCRDef)
+            and fmt.heads == 1 and fmt.cyls > 35
+            and not any(c.cyl >= 35 for c in cands)):
+        tracks = [(c, h) for c, h in tracks if c < 35]
     out = []
-    for cyl, head in track_list(fmt):
+    for cyl, head in tracks:
+        tdef = fmt.track_map.get((cyl, head))
+        if isinstance(tdef, c64_gcr.C64GCRDef):
+            out += [(cyl, head, i) for i in range(tdef.secs)]
+            continue
+        if isinstance(tdef, apple2_gcr.Apple2GCRDef):
+            out += [(cyl, head, i) for i in range(len(tdef.secs))]
+            continue
         track = fmt.mk_track(cyl, head)
         if track is None:
             continue
@@ -391,6 +472,9 @@ def expected_sectors(fmt: gw_codec.DiskDef) -> List[Tuple[int, int, int]]:
 def sector_size(fmt: gw_codec.DiskDef, cyl: int, head: int,
                 sec_id: int) -> int:
     """Payload size of one sector according to the format."""
+    tdef = fmt.track_map.get((cyl, head))
+    if isinstance(tdef, (c64_gcr.C64GCRDef, apple2_gcr.Apple2GCRDef)):
+        return gcr.SECTOR_SIZE
     track = fmt.mk_track(cyl, head)
     if isinstance(track, amigados.AmigaDOS):
         return 512

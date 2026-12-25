@@ -17,6 +17,8 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from diskstack._vendor.greaseweazle import error as gw_error
 from diskstack._vendor.greaseweazle.codec import codec as gw_codec
 from diskstack._vendor.greaseweazle.codec.amiga import amigados
+from diskstack._vendor.greaseweazle.codec.apple2 import apple2_gcr
+from diskstack._vendor.greaseweazle.codec.commodore import c64_gcr
 from diskstack._vendor.greaseweazle.codec.ibm import ibm
 from diskstack._vendor.greaseweazle.image.adf import ADF
 from diskstack._vendor.greaseweazle.image.hfe import HFE
@@ -24,27 +26,181 @@ from diskstack._vendor.greaseweazle.image.imd import IMD
 from diskstack._vendor.greaseweazle.image.img import IMG
 from diskstack._vendor.greaseweazle.image.kryoflux import KryoFlux
 from diskstack._vendor.greaseweazle.image.scp import SCP
-from diskstack._vendor.greaseweazle.track import PLL
+from diskstack._vendor.greaseweazle.track import PLL, PLLTrack
 
+from diskstack import gcr
 from diskstack.errors import DiskStackError
+from diskstack.filler import make_filler
 
-# v1 is IBM FM/MFM and AmigaDOS MFM only.  ibm.scan is excluded on purpose:
-# it makes each track its own format, so it cannot state what the disk should
-# contain, which is the one thing a merge needs.
+# ibm.scan is excluded on purpose: it makes each track its own format, so it
+# cannot state what the disk should contain, which is what a merge needs.
 SUPPORTED_PREFIXES = ('ibm.', 'amiga.')
+SUPPORTED_GCR_FORMATS = frozenset({
+    'commodore.1541',
+    'commodore.1571',
+    'apple2.appledos.140',
+    'apple2.prodos.140',
+    'apple2.nofs.140',
+})
 EXCLUDED_FORMATS = frozenset({'ibm.scan'})
 SCAN_CYLS = 5
 PROBE_CYLS = 84
 
+# Standard byte sizes for Commodore D64/D71 (with or without error-byte tail)
+# and Apple II 140K sector images.
+D64_35_SIZE = 174848
+D64_35_ERR_SIZE = 174848 + 683
+D64_40_SIZE = 196608
+D64_40_ERR_SIZE = 196608 + 768
+D71_SIZE = 349696
+D71_ERR_SIZE = 349696 + 1366
+APPLE2_140_SIZE = 143360
+
+
+class GCRTrack:
+    """Pure-Python sector container for one Commodore or Apple II track."""
+
+    def __init__(self, cyl: int, head: int, codec: str,
+                 sec_order: Sequence[int],
+                 sectors: Optional[Dict[int, bytes]] = None,
+                 errors: Optional[Dict[int, int]] = None) -> None:
+        self.cyl = cyl
+        self.head = head
+        self.codec = codec
+        self.sec_order = list(sec_order)
+        self.sectors: Dict[int, bytes] = {} if sectors is None else dict(sectors)
+        self.errors: Dict[int, int] = {} if errors is None else dict(errors)
+
+
+def is_gcr_format(fmt: gw_codec.DiskDef) -> bool:
+    """True if ``fmt`` uses Commodore or Apple II GCR track definitions."""
+    return any(isinstance(td, (c64_gcr.C64GCRDef, apple2_gcr.Apple2GCRDef))
+               for td in fmt.track_map.values())
+
+
+def gcr_track_spec(tdef) -> Tuple[str, List[int]]:
+    """Return ``(codec_name, image_sector_order)`` for a GCR TrackDef."""
+    if isinstance(tdef, c64_gcr.C64GCRDef):
+        return gcr.C64_GCR, list(range(tdef.secs))
+    if isinstance(tdef, apple2_gcr.Apple2GCRDef):
+        return gcr.APPLE2_GCR, list(tdef.secs)
+    raise DiskStackError(f'Not a GCR track definition: {type(tdef).__name__}')
+
+
+def _gcr_track_order(fmt: gw_codec.DiskDef) -> List[Tuple[int, int]]:
+    """Track order in a flat GCR image: head-major for 1571, cyl-major else."""
+    tracks = fmt.tracks
+    if (isinstance(fmt.track_map.get((0, 0)), c64_gcr.C64GCRDef)
+            and fmt.heads == 2):
+        return [(c, h) for h in tracks.heads for c in tracks.cyls]
+    return [(c, h) for c in tracks.cyls for h in tracks.heads]
+
+
+class GCRImage:
+    """Pure-Python reader/writer for .d64, .d71, .do, .po and .dsk images.
+
+    Upstream Greaseweazle's D64/D71/DO/PO classes instantiate ``C64GCR`` or
+    ``Apple2GCR``, which refuse to construct when ``optimised.enabled`` is
+    False.  Reading and writing flat GCR images directly from ``DiskDef``
+    track definitions avoids that dependency while honouring D71 sequential
+    head order, D64/D71 error-byte tails, and Apple II DOS/ProDOS skews.
+    """
+
+    def __init__(self, name: str, fmt: gw_codec.DiskDef, kind: str) -> None:
+        self.filename = name
+        self.fmt = fmt
+        self.kind = kind
+        self.to_track: Dict[Tuple[int, int], GCRTrack] = {}
+        self.data_size = 0
+
+    def track_list(self) -> List[Tuple[int, int]]:
+        return _gcr_track_order(self.fmt)
+
+    def get_track(self, cyl: int, head: int) -> Optional[GCRTrack]:
+        return self.to_track.get((cyl, head))
+
+    @classmethod
+    def from_file(cls, name: str, fmt: gw_codec.DiskDef,
+                  _opts: Optional[dict] = None) -> 'GCRImage':
+        path = Path(name)
+        kind = path.suffix.lower().lstrip('.')
+        _validate_gcr_extension(path, kind, fmt)
+        img = cls(name, fmt, kind)
+        raw = path.read_bytes()
+        data_bytes, err_tail = _split_gcr_error_tail(raw, kind)
+        img.data_size = len(data_bytes)
+        pos = 0
+        sec_idx = 0
+        for cyl, head in img.track_list():
+            tdef = fmt.track_map.get((cyl, head))
+            if tdef is None:
+                continue
+            codec_name, order = gcr_track_spec(tdef)
+            sectors: Dict[int, bytes] = {}
+            errors: Dict[int, int] = {}
+            for sec_id in order:
+                if pos + gcr.SECTOR_SIZE <= len(data_bytes):
+                    sectors[sec_id] = data_bytes[pos:pos + gcr.SECTOR_SIZE]
+                    if err_tail is not None and sec_idx < len(err_tail):
+                        errors[sec_id] = err_tail[sec_idx]
+                pos += gcr.SECTOR_SIZE
+                sec_idx += 1
+            if sectors:
+                img.to_track[cyl, head] = GCRTrack(
+                    cyl, head, codec_name, order, sectors, errors)
+        return img
+
+
+def _split_gcr_error_tail(raw: bytes, kind: str
+                          ) -> Tuple[bytes, Optional[bytes]]:
+    """Separate optional D64/D71 per-sector error bytes from sector payloads."""
+    n = len(raw)
+    if kind == 'd64':
+        if n == D64_35_ERR_SIZE:
+            return raw[:D64_35_SIZE], raw[D64_35_SIZE:]
+        if n == D64_40_ERR_SIZE:
+            return raw[:D64_40_SIZE], raw[D64_40_SIZE:]
+    elif kind == 'd71' and n == D71_ERR_SIZE:
+        return raw[:D71_SIZE], raw[D71_SIZE:]
+    return raw, None
+
+
+def _validate_gcr_extension(path: Path, kind: str,
+                            fmt: gw_codec.DiskDef) -> None:
+    """Reject obvious container/format mismatches with a clear message."""
+    if not is_gcr_format(fmt):
+        raise DiskStackError(
+            f'{path}: .{kind} is a GCR image and does not match this format')
+    sample = fmt.track_map.get((0, 0))
+    if kind == 'd64' and not (
+            isinstance(sample, c64_gcr.C64GCRDef) and fmt.heads == 1):
+        raise DiskStackError(
+            f'{path}: .d64 requires commodore.1541 format')
+    if kind == 'd71' and not (
+            isinstance(sample, c64_gcr.C64GCRDef) and fmt.heads == 2):
+        raise DiskStackError(
+            f'{path}: .d71 requires commodore.1571 format')
+    if kind in ('do', 'po', 'dsk') and not isinstance(
+            sample, apple2_gcr.Apple2GCRDef):
+        raise DiskStackError(
+            f'{path}: .{kind} requires an Apple II GCR format')
+
+
 READERS = {'.scp': (SCP, 'scp'), '.img': (IMG, 'img'), '.ima': (IMG, 'img'),
            '.adf': (ADF, 'adf'), '.imd': (IMD, 'imd'), '.st': (IMG, 'img'),
-           '.raw': (KryoFlux, 'kryoflux'), '.hfe': (HFE, 'hfe')}
-WRITERS = {'.img': IMG, '.ima': IMG, '.adf': ADF, '.imd': IMD, '.st': IMG}
+           '.raw': (KryoFlux, 'kryoflux'), '.hfe': (HFE, 'hfe'),
+           '.d64': (GCRImage, 'd64'), '.d71': (GCRImage, 'd71'),
+           '.do': (GCRImage, 'do'), '.po': (GCRImage, 'po'),
+           '.dsk': (GCRImage, 'dsk')}
+WRITERS = {'.img': IMG, '.ima': IMG, '.adf': ADF, '.imd': IMD, '.st': IMG,
+           '.d64': GCRImage, '.d71': GCRImage, '.do': GCRImage,
+           '.po': GCRImage, '.dsk': GCRImage}
 
 # Inputs that have to be decoded, and inputs that are a flat run of sector
 # payloads with no per-sector framing at all.
 FLUX_KINDS = frozenset({'scp', 'kryoflux', 'hfe'})
-FLAT_KINDS = frozenset({'img', 'adf'})
+FLAT_KINDS = frozenset({'img', 'adf', 'd64', 'd71', 'do', 'po', 'dsk'})
+GCR_KINDS = frozenset({'d64', 'd71', 'do', 'po', 'dsk'})
 
 # Every standard geometry this tool supports has a distinct raw image size.
 SIZE_FORMATS = {
@@ -55,21 +211,32 @@ SIZE_FORMATS = {
 }
 
 
+def expected_image_size(kind: str, actual_size: int,
+                        sector_bytes: int, sector_count: int) -> int:
+    """Expected byte length of a flat sector image, allowing D64/D71 error tails."""
+    if kind in ('d64', 'd71') and actual_size == sector_bytes + sector_count:
+        return actual_size
+    return sector_bytes
+
+
 def supported_formats() -> List[str]:
     """Names of the disk formats diskstack can merge."""
     all_fmts = gw_codec.get_all_formats('', gw_codec.DiskDef_File(name=None))
     return sorted(f for f in all_fmts
-                  if f.startswith(SUPPORTED_PREFIXES)
-                  and f not in EXCLUDED_FORMATS)
+                  if f in SUPPORTED_GCR_FORMATS
+                  or (f.startswith(SUPPORTED_PREFIXES)
+                      and f not in EXCLUDED_FORMATS))
 
 
 def get_format(name: str) -> gw_codec.DiskDef:
     """Look up a disk format by name, or explain why it is not usable."""
-    if name in EXCLUDED_FORMATS or not name.startswith(SUPPORTED_PREFIXES):
+    if (name in EXCLUDED_FORMATS
+            or (name not in SUPPORTED_GCR_FORMATS
+                and not name.startswith(SUPPORTED_PREFIXES))):
         raise DiskStackError(
-            f"Unsupported format '{name}'. diskstack v1 handles IBM FM/MFM "
-            f"and AmigaDOS MFM only.\nSupported: "
-            f"{', '.join(supported_formats())}")
+            f"Unsupported format '{name}'. diskstack handles IBM FM/MFM, "
+            f"AmigaDOS MFM, Commodore 1541/1571 GCR, and Apple II 16-sector "
+            f"GCR.\nSupported: {', '.join(supported_formats())}")
     try:
         fmt = gw_codec.get_diskdef(name)
     except gw_error.Fatal as exc:
@@ -85,12 +252,20 @@ class Geometry:
     """Enough shape to pick a disk format: cylinders, heads, sectors, size."""
 
     def __init__(self, cyls: int, heads: int, nsec: int, secsz: int,
-                 amiga: bool = False) -> None:
+                 amiga: bool = False, codec: str = '') -> None:
         self.cyls, self.heads = cyls, heads
         self.nsec, self.secsz, self.amiga = nsec, secsz, amiga
+        self.codec = codec or ('amiga' if amiga else '')
 
     def __str__(self) -> str:
-        kind = 'AmigaDOS' if self.amiga else 'IBM'
+        if self.codec == gcr.C64_GCR:
+            kind = 'Commodore GCR'
+        elif self.codec == gcr.APPLE2_GCR:
+            kind = 'Apple II GCR'
+        elif self.amiga:
+            kind = 'AmigaDOS'
+        else:
+            kind = 'IBM'
         return (f'{kind} {self.cyls} cyls, {self.heads} heads, '
                 f'{self.nsec} sectors of {self.secsz} bytes')
 
@@ -98,6 +273,13 @@ class Geometry:
 @functools.lru_cache(maxsize=None)
 def _format_geometry(name: str) -> Optional[Geometry]:
     fmt = gw_codec.get_diskdef(name)
+    tdef = fmt.track_map.get((0, 0))
+    if isinstance(tdef, c64_gcr.C64GCRDef):
+        return Geometry(fmt.cyls, fmt.heads, tdef.secs, gcr.SECTOR_SIZE,
+                        codec=gcr.C64_GCR)
+    if isinstance(tdef, apple2_gcr.Apple2GCRDef):
+        return Geometry(fmt.cyls, fmt.heads, len(tdef.secs), gcr.SECTOR_SIZE,
+                        codec=gcr.APPLE2_GCR)
     track = fmt.mk_track(0, 0)
     if track is None:
         return None
@@ -111,12 +293,22 @@ def _format_geometry(name: str) -> Optional[Geometry]:
 
 def match_geometry(geom: Geometry) -> Optional[str]:
     """Name of the supported format matching ``geom`` exactly, if any."""
+    if geom.codec == gcr.C64_GCR:
+        if geom.heads == 2:
+            return 'commodore.1571'
+        if geom.heads == 1:
+            return 'commodore.1541'
+        return None
+    if geom.codec == gcr.APPLE2_GCR:
+        if geom.heads == 1 and geom.nsec == 16:
+            return 'apple2.appledos.140'
+        return None
     for name in supported_formats():
         other = _format_geometry(name)
         if other is None:
             continue
-        if (other.cyls, other.heads, other.nsec, other.secsz, other.amiga) == \
-           (geom.cyls, geom.heads, geom.nsec, geom.secsz, geom.amiga):
+        if (other.cyls, other.heads, other.nsec, other.secsz, other.codec) == \
+           (geom.cyls, geom.heads, geom.nsec, geom.secsz, geom.codec):
             return name
     return None
 
@@ -147,6 +339,58 @@ def _flux_extent(image) -> Optional[Tuple[int, int]]:
     if top is None:
         return None
     return top + 1, 2 if image.get_track(0, 1) is not None else 1
+
+
+def _probe_gcr_flux(image, path: Path, cyls: int, heads: int,
+                    pll: Optional[PLL]) -> Optional[Geometry]:
+    """Probe the first cylinders for Commodore 1541/1571 or Apple II GCR."""
+    from diskstack.candidates import SourceInfo, _cue_flux
+
+    limit = min(SCAN_CYLS, cyls)
+    # Commodore 1541/1571: zone 0 on cylinders 0-16 is 3.25 us, 21 sectors.
+    for cyl in range(limit):
+        flux = image.get_track(cyl, 0)
+        if flux is None:
+            continue
+        cued = _cue_flux(flux, 1)
+        raw = PLLTrack(time_per_rev=gcr.C64_TIME_PER_REV, clock=3.25e-6,
+                       data=cued, pll=pll,
+                       lowpass_thresh=gcr.C64_LOWPASS_THRESH)
+        info = SourceInfo(path=path, kind='probe')
+        if list(gcr.decode_c64_track(raw, cyl, 0, 21, path, info)):
+            actual_heads = 1
+            if heads == 2:
+                for h1_cyl in range(limit):
+                    h1_flux = image.get_track(h1_cyl, 1)
+                    if h1_flux is None:
+                        continue
+                    h1_raw = PLLTrack(
+                        time_per_rev=gcr.C64_TIME_PER_REV, clock=3.25e-6,
+                        data=_cue_flux(h1_flux, 1), pll=pll,
+                        lowpass_thresh=gcr.C64_LOWPASS_THRESH)
+                    h1_info = SourceInfo(path=path, kind='probe')
+                    if list(gcr.decode_c64_track(
+                            h1_raw, h1_cyl, 1, 21, path, h1_info)):
+                        actual_heads = 2
+                        break
+            return Geometry(cyls, actual_heads, 21, gcr.SECTOR_SIZE,
+                            codec=gcr.C64_GCR)
+
+    # Apple II 16-sector 6-and-2 GCR: 3.92 us, 16 sectors, single-sided.
+    for cyl in range(limit):
+        flux = image.get_track(cyl, 0)
+        if flux is None:
+            continue
+        cued = _cue_flux(flux, 1)
+        raw = PLLTrack(time_per_rev=gcr.APPLE2_TIME_PER_REV, clock=3.92e-6,
+                       data=cued, pll=pll,
+                       lowpass_thresh=gcr.APPLE2_LOWPASS_THRESH)
+        info = SourceInfo(path=path, kind='probe')
+        if list(gcr.decode_apple2_track(raw, cyl, 0, 16, path, info)):
+            return Geometry(cyls, 1, 16, gcr.SECTOR_SIZE,
+                            codec=gcr.APPLE2_GCR)
+
+    return None
 
 
 def _scan_flux_geometry(path: Path, pll: Optional[PLL]) -> Optional[Geometry]:
@@ -186,7 +430,9 @@ def _scan_flux_geometry(path: Path, pll: Optional[PLL]) -> Optional[Geometry]:
                     if proto.nr_missing() < proto.nsec:
                         return Geometry(cyls, heads, proto.nsec, 512,
                                         amiga=True)
-    return best
+    if best is not None:
+        return best
+    return _probe_gcr_flux(image, path, cyls, heads, pll)
 
 
 def _imd_geometry(path: Path) -> Optional[Geometry]:
@@ -200,6 +446,20 @@ def _imd_geometry(path: Path) -> Optional[Geometry]:
     if len(sizes) != 1:
         return None
     return Geometry(cyls, heads, len(track.sectors), sizes.pop())
+
+
+def _detect_gcr_flat(kind: str, size: int) -> Optional[str]:
+    """Match a GCR flat image's extension and standard byte length."""
+    if kind == 'd64' and size in (
+            D64_35_SIZE, D64_35_ERR_SIZE, D64_40_SIZE, D64_40_ERR_SIZE):
+        return 'commodore.1541'
+    if kind == 'd71' and size in (D71_SIZE, D71_ERR_SIZE):
+        return 'commodore.1571'
+    if kind in ('do', 'dsk') and size == APPLE2_140_SIZE:
+        return 'apple2.appledos.140'
+    if kind == 'po' and size == APPLE2_140_SIZE:
+        return 'apple2.prodos.140'
+    return None
 
 
 def detect_format(paths: Sequence[Path],
@@ -217,6 +477,12 @@ def detect_format(paths: Sequence[Path],
         try:
             if kind in FLAT_KINDS:
                 size = path.stat().st_size
+                if kind in GCR_KINDS:
+                    name = _detect_gcr_flat(kind, size)
+                    if name is not None:
+                        return name, f'{path.name} size ({size} bytes)'
+                    tried.append(f'{path.name}: {size} bytes matches no format')
+                    continue
                 # An ADF is pure sector data, with no boot sector to read.
                 geom = (None if kind == 'adf'
                         else _bpb_geometry(path.read_bytes()))
@@ -311,8 +577,15 @@ def open_image(path: Path, fmt: gw_codec.DiskDef):
     """Open one input file, returning ``(image, kind)``."""
     kind = check_readable(path)
     cls = READERS[path.suffix.lower()][0]
+    if fmt is not None and is_gcr_format(fmt) and kind not in FLUX_KINDS:
+        if kind in ('adf', 'imd'):
+            raise DiskStackError(
+                f'{path}: .{kind} cannot be opened with a GCR disk format')
+        cls = GCRImage
     try:
         return cls.from_file(str(path), fmt, {}), kind
+    except DiskStackError:
+        raise
     except gw_error.Fatal as exc:
         raise DiskStackError(f'{path}: {exc}') from exc
     except (struct.error, IndexError) as exc:
@@ -354,12 +627,56 @@ def check_writable(path: Path) -> None:
         raise DiskStackError(f'{path.parent}: output directory does not exist')
 
 
+def check_output_format(path: Path, fmt: gw_codec.DiskDef) -> None:
+    """Reject output container/format mismatches before decoding flux."""
+    kind = path.suffix.lower().lstrip('.')
+    if kind in GCR_KINDS:
+        _validate_gcr_extension(path, kind, fmt)
+    elif is_gcr_format(fmt) and kind in ('adf', 'imd'):
+        raise DiskStackError(
+            f'{path}: cannot write a GCR format to .{kind}')
+
+
+def _write_gcr_image(path: Path, fmt: gw_codec.DiskDef,
+                     data: Dict[Tuple[int, int], Dict[int, bytes]]) -> None:
+    """Write a pure-Python flat GCR sector image (.d64/.d71/.do/.po/.dsk)."""
+    check_output_format(path, fmt)
+    order = _gcr_track_order(fmt)
+    # Standard 1541 .d64 images are 35 tracks (174,848 bytes) unless tracks
+    # 35-39 actually hold sector data (40-track 196,608-byte image).
+    if (isinstance(fmt.track_map.get((0, 0)), c64_gcr.C64GCRDef)
+            and fmt.heads == 1 and fmt.cyls > 35):
+        has_ext = any(c >= 35 and bool(secs) for (c, _), secs in data.items())
+        if not has_ext:
+            order = [(c, h) for c, h in order if c < 35]
+    filler = make_filler(gcr.SECTOR_SIZE)
+    out = bytearray()
+    for cyl, head in order:
+        tdef = fmt.track_map.get((cyl, head))
+        if tdef is None:
+            continue
+        _, sec_order = gcr_track_spec(tdef)
+        t_data = data.get((cyl, head), {})
+        for sec_id in sec_order:
+            payload = t_data.get(sec_id)
+            out += filler if payload is None else payload
+    path.write_bytes(bytes(out))
+
+
 def write_image(path: Path, fmt: gw_codec.DiskDef,
                 data: Dict[Tuple[int, int], Dict[int, bytes]],
                 bad: Dict[Tuple[int, int], Iterable[int]]) -> None:
     """Write the merged sectors out as a sector image."""
     check_writable(path)
     cls = WRITERS[path.suffix.lower()]
+    if cls is GCRImage or is_gcr_format(fmt):
+        try:
+            _write_gcr_image(path, fmt, data)
+        except DiskStackError:
+            raise
+        except OSError as exc:
+            raise DiskStackError(f'{path}: {exc.strerror or exc}') from exc
+        return
     try:
         with cls.to_file(str(path), fmt, False, {}) as out:
             for cyl, head in [(t.cyl, t.head) for t in fmt.tracks]:
@@ -375,7 +692,9 @@ def write_image(path: Path, fmt: gw_codec.DiskDef,
         raise DiskStackError(f'{path}: {exc.strerror or exc}') from exc
 
 
-__all__ = ['Geometry', 'check_readable', 'check_writable', 'detect_format',
-           'fill_track', 'get_format', 'ibm', 'input_files', 'input_size',
-           'is_flux', 'kind_of', 'match_geometry', 'open_image',
-           'supported_formats', 'write_image']
+__all__ = ['GCRImage', 'GCRTrack', 'Geometry', 'check_output_format',
+           'check_readable', 'check_writable', 'detect_format',
+           'expected_image_size', 'fill_track', 'gcr_track_spec', 'get_format',
+           'ibm', 'input_files', 'input_size', 'is_flux', 'is_gcr_format',
+           'kind_of', 'match_geometry', 'open_image', 'supported_formats',
+           'write_image']

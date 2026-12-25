@@ -176,14 +176,15 @@ def _list_formats(ctx, param, value):
                 type=click.Path(path_type=Path))
 @click.option('-o', '--output', required=True, type=click.Path(path_type=Path),
               help='Merged sector image to write (.img, .ima, .st, .adf, '
-                   '.imd).')
+                   '.imd, .d64, .d71, .do, .po, .dsk).')
 @click.option('-r', '--report', 'report_path', type=click.Path(path_type=Path),
               help='JSON report path  [default: diskstack-report.json beside '
                    'the output]')
 @click.option('--no-report', is_flag=True, help='Do not write the JSON report.')
 @click.option('-f', '--format', 'fmt_name',
-              help='Disk format, e.g. ibm.720 or amiga.amigados. Detected '
-                   'from the inputs when not given.')
+              help='Disk format, e.g. ibm.720, amiga.amigados, commodore.1541,'
+                   ' or apple2.appledos.140. Detected from the inputs when not'
+                   ' given.')
 @click.option('--list-formats', is_flag=True, is_eager=True, expose_value=False,
               callback=_list_formats,
               help='Print the disk formats diskstack understands and exit.')
@@ -226,7 +227,7 @@ def main(**opts):
 
     INPUTS are two or more files of the same disk, any mix of flux captures
     (.scp, .raw, .hfe) and decoded sector images (.img, .ima, .st, .adf,
-    .imd):
+    .imd, .d64, .d71, .do, .po, .dsk):
 
         diskstack disk_a.scp disk_b.scp disk_c.img -o merged.img
 
@@ -282,7 +283,15 @@ def run(inputs, output, report_path, no_report, fmt_name, pll_specs, revs,
         fmt, detail = formats.get_format(fmt_name), 'given with --format'
     else:
         fmt_name, detail = disk_format(paths, plls[0], cache_dir)
+        # Flux carries physical Apple II sectors; honour a .po output extension
+        # when all inputs are flux and no --format was specified.
+        if (fmt_name == 'apple2.appledos.140'
+                and output.suffix.lower() == '.po'
+                and all(formats.is_flux(p) for p in paths)):
+            fmt_name = 'apple2.prodos.140'
+            detail = f'{detail}, .po ProDOS order'
         fmt = formats.get_format(fmt_name)
+    formats.check_output_format(output, fmt)
 
     opts = Decode(fmt=fmt, fmt_name=fmt_name, plls=plls, revs=revs,
                   detect_filler=not keep_filler,
@@ -305,11 +314,13 @@ def run(inputs, output, report_path, no_report, fmt_name, pll_specs, revs,
             f'{fmt_name} disks or every track failed to decode.\n'
             'Try --format, or --pll lowpass=1.5 for a weak capture.')
 
-    expected = candidates.expected_sectors(fmt)
+    expected = candidates.expected_sectors(fmt, all_cands)
     sizes = {key: candidates.sector_size(fmt, *key) for key in expected}
+    sector_bytes = sum(sizes.values())
     for info in sources:
         if info.kind in formats.FLAT_KINDS:
-            info.expected_size = sum(sizes.values())
+            info.expected_size = formats.expected_image_size(
+                info.kind, info.size, sector_bytes, len(expected))
     result = stack.stack(all_cands, expected, sizes,
                          [info.path for info in sources], vote=not no_vote)
     apply_fill(result, fill_unresolved)

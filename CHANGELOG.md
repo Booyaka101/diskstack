@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.2.0 - 2026-12-25
+
+- Adds pure-Python GCR multi-dump recovery for Commodore 1541/1571 (`.d64`,
+  `.d71`) and Apple II 16-sector DOS 3.3 / ProDOS / physical-order (`.do`,
+  `.po`, `.dsk`) disks with no C-extension dependency (`diskstack/gcr.py`).
+- Implements Commodore 1541/1571 5-to-4 GCR (`encode_c64_gcr`, `decode_c64_gcr`)
+  and Apple II 6-and-2 GCR + 4-and-4 headers (`encode_apple2_sector`,
+  `decode_apple2_sector`) matching Greaseweazle's C codecs bit-for-bit, across
+  all four Commodore speed zones (3.25/3.50/3.75/4.00 us) and Apple II 3.92 us
+  tracks.
+- Preserves raw 343-byte 6-and-2 disk nibble streams per Apple II flux attempt
+  so multi-dump voting runs on raw nibbles before differential XOR integration
+  (cache format bumped to version 3 with 16-bit check lengths).
+- Adds narrow-checksum false-positive guards for GCR codecs (`c64.gcr` 8-bit
+  XOR, `apple2.gcr` 6-bit XOR): disables `soft_flux` and `soft_flux_erasure`
+  bit-flipping on GCR and requires >=2 agreeing independent `(source, rev)`
+  reads on voted recoveries.
+- Supports `commodore.1541`, `commodore.1571`, `apple2.appledos.140`,
+  `apple2.prodos.140`, and `apple2.nofs.140` with auto-detection from both flat
+  images (including 35-track and 40-track `.d64` with optional error-byte tail,
+  and sequential `.d71`) and raw flux captures, plus truncated-image and
+  `-=[BAD SECTOR]=-` filler handling.
+
 ## 1.1.0 - 2026-12-20
 
 - Adds soft-decision flux-transition LLR pulse pooling (`soft_stack_sector()`)
