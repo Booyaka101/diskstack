@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "diskstack"
-version = "1.1.0"
+version = "1.2.0"
 description = "Merge several dumps of one floppy disk into the best possible image, and say what is still missing"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,6 +14,7 @@ authors = [{ name = "Christo Bosch", email = "cbosch101@gmail.com" }]
 keywords = [
     "floppy", "flux", "greaseweazle", "supercard-pro", "scp", "preservation",
     "disk-image", "data-recovery", "retrocomputing", "amiga", "mfm",
+    "gcr", "commodore", "c64", "apple2",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",

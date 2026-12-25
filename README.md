@@ -17,10 +17,10 @@
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg">
     <img alt="How it decides" src=".github/assets/btn-2-light.svg" height="34">
   </picture></a>
-  <a href="https://github.com/Booyaka101/diskstack/releases/tag/v1.1.0"><picture>
+  <a href="https://github.com/Booyaka101/diskstack/releases/tag/v1.2.0"><picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg">
-    <img alt="Release v1.1.0" src=".github/assets/btn-3-light.svg" height="34">
+    <img alt="Release v1.2.0" src=".github/assets/btn-3-light.svg" height="34">
   </picture></a>
 </p>
 
@@ -72,13 +72,13 @@ Inputs are two or more dumps of the same disk, in any mix of:
 | what | extensions |
 | --- | --- |
 | flux | `.scp` (SuperCard Pro), `.raw` (KryoFlux streams), `.hfe` (HxC) |
-| sector images | `.img`, `.ima`, `.st`, `.adf`, `.imd` |
+| sector images | `.img`, `.ima`, `.st`, `.adf`, `.imd`, `.d64`, `.d71`, `.do`, `.po`, `.dsk` |
 
 For KryoFlux, name any one of the per-track stream files and the rest of the set is picked up from the directory.
 
-Output is a sector image: `.img`, `.ima`, `.st`, `.adf` or `.imd`. Flux goes in but never comes out. Along with it you get `diskstack-report.json` next to the image and the track table on stdout.
+Output is a sector image: `.img`, `.ima`, `.st`, `.adf`, `.imd`, `.d64`, `.d71`, `.do`, `.po` or `.dsk`. Flux goes in but never comes out. Along with it you get `diskstack-report.json` next to the image and the track table on stdout.
 
-Formats understood are IBM FM and MFM (PC 160K through 2.88M, Atari ST) and AmigaDOS MFM. `diskstack --list-formats` prints the list. Detection is automatic; `--format ibm.720` overrides it.
+Formats understood are IBM FM and MFM (PC 160K through 2.88M, Atari ST), AmigaDOS MFM, Commodore 1541/1571 GCR (`commodore.1541`, `commodore.1571`), and Apple II 16-sector GCR (`apple2.appledos.140`, `apple2.prodos.140`, `apple2.nofs.140`), all in pure Python with no C-extension dependency. `diskstack --list-formats` prints the list. Detection is automatic; `--format ibm.720`, `--format commodore.1541`, or `--format apple2.prodos.140` overrides it.
 
 Exit code `0` means every sector is confirmed and `2` means something is still unresolved, so a retry loop can be scripted.
 
@@ -119,7 +119,9 @@ A sector that is good in any input is never worse in the output. There is a test
 
 Only a handful of reconstructions are tried, deliberately. A CRC16 accepts the wrong payload once in 65536 tries, so every extra candidate thrown at the check value buys recovery at the price of a small chance of confidently writing out garbage. Three routes that each mean something beats a brute-force sweep over the contested bytes.
 
-The check value has to come off the disk, which means a stack of only sector images can never reach step 2. `.img` and `.adf` files carry data and nothing to verify it with, so identical bytes in two images prove only that both dumps read the same thing. Mixing in one flux capture is what gives the vote something to check against.
+GCR formats have even narrower per-sector checks: an 8-bit XOR on Commodore 1541/1571 (1-in-256) and a 6-bit differential XOR on Apple II 16-sector disks (1-in-64). On Apple II, a single damaged disk nibble also propagates through every later byte after differential XOR decoding, so diskstack votes on the raw 343-byte 6-and-2 nibble stream before decoding and requires all 343 symbols to be valid 6-and-2 codes. For both GCR codecs, `soft_flux` and `soft_flux_erasure` bit-flipping are disabled, and voted recoveries require at least two independent `(source, rev)` reads agreeing on every voted byte or nibble and on the checksum.
+
+The check value has to come off the disk, which means a stack of only sector images can never reach step 2. `.img`, `.adf`, `.d64`, `.d71`, `.do`, `.po` and `.dsk` files carry data and nothing to verify it with, so identical bytes in two images prove only that both dumps read the same thing. (A `.d64` or `.d71` with an error-byte tail does mark its bad sectors as failed reads, so another dump can replace them.) Mixing in one flux capture is what gives the vote something to check against.
 
 That distinction runs through the whole report. A sector is `verified` when some read of it satisfied a check value off the disk, and a merge of sector images alone never gets that, so the closing line says the sectors came from inputs that carry no check value instead of claiming a CRC confirmed them. A sector is `contested` when two dumps both looked good and held different bytes. Nothing in a sector image can arbitrate that, so diskstack keeps the best-ranked dump's copy, prints which sectors it happened to, and leaves the judgement to you. It is what deliberate weak bits look like, and also what two dumps of two different disks look like.
 
@@ -167,7 +169,7 @@ That second run produced a file byte-identical to the original disk image.
 
 ### Validation, honestly
 
-The three-capture test builds genuine SuperCard Pro flux from a real PC floppy image, damages each capture a different way, gives each its own index phase and its own motor speed within 1.5 percent, and asserts the merged output is byte-identical to the original. The AmigaDOS codec gets the same treatment one track at a time, since the fixture disk is a PC one. That is a real decode of real flux through Greaseweazle's own decoders, but the damage is synthetic. It has not yet been run against dumps of a genuinely deteriorated disk.
+The three-capture test builds genuine SuperCard Pro flux from a real PC floppy image, damages each capture a different way, gives each its own index phase and its own motor speed within 1.5 percent, and asserts the merged output is byte-identical to the original. AmigaDOS, Commodore 1541 across all four speed zones (3.25 to 4.00 us), and Apple II DOS 3.3 / ProDOS get the same real-flux encode, damage, phase/RPM drift, and byte-identical merge treatment. That is a real decode of real flux, but the damage is synthetic. It has not yet been run against dumps of a genuinely deteriorated disk.
 
 If you have a disk that needs several passes, I would like to see the report. Open an issue with the `diskstack-report.json` and what the disk is.
 
@@ -186,11 +188,13 @@ If you have a disk that needs several passes, I would like to see the report. Op
 
 ```
   -o, --output PATH               Merged sector image to write (.img, .ima,
-                                  .st, .adf, .imd).  [required]
+                                  .st, .adf, .imd, .d64, .d71, .do, .po,
+                                  .dsk).  [required]
   -r, --report PATH               JSON report path  [default: diskstack-
                                   report.json beside the output]
   --no-report                     Do not write the JSON report.
-  -f, --format TEXT               Disk format, e.g. ibm.720 or amiga.amigados.
+  -f, --format TEXT               Disk format, e.g. ibm.720, amiga.amigados,
+                                  commodore.1541, or apple2.appledos.140.
                                   Detected from the inputs when not given.
   --list-formats                  Print the disk formats diskstack understands
                                   and exit.
@@ -274,7 +278,7 @@ Heads whose bad cylinders match share one spec. Otherwise each head gets its own
 <details>
 <summary><strong>What It Does Not Do</strong></summary>
 
-v1 is deliberately narrow. No GCR, so no Apple II and no Commodore. No writing flux back out. No hardware access, so nothing here talks to a Greaseweazle or a KryoFlux. No copy-protection preservation: this produces sector images, which is the wrong container for weak bits and long tracks. No network calls.
+No Macintosh variable-speed GCR and no Apple II 13-sector (5-and-3) GCR. No writing flux back out. No hardware access, so nothing here talks to a Greaseweazle or a KryoFlux. No copy-protection preservation: this produces sector images, which is the wrong container for weak bits and long tracks. No network calls.
 
 </details>
 
