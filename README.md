@@ -302,3 +302,7 @@ Runtime dependencies are `click`, `bitarray` and `crcmod`. The last two are what
 **License:** MIT. See `LICENSE`, and `NOTICE` for the vendored code.
 
 </details>
+
+## Support
+
+If diskstack helps save a floppy dump, you can support development via [GitHub Sponsors](https://github.com/sponsors/Booyaka101).
