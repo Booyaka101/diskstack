@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE", "diskstack/_vendor/greaseweazle/COPYING"]
-authors = [{ name = "Christian Bosch", email = "cbosch101@gmail.com" }]
+authors = [{ name = "Christo Bosch", email = "cbosch101@gmail.com" }]
 keywords = [
     "floppy", "flux", "greaseweazle", "supercard-pro", "scp", "preservation",
     "disk-image", "data-recovery", "retrocomputing", "amiga", "mfm",
@@ -37,6 +37,7 @@ Homepage = "https://github.com/Booyaka101/diskstack"
 Repository = "https://github.com/Booyaka101/diskstack"
 Issues = "https://github.com/Booyaka101/diskstack/issues"
 Changelog = "https://github.com/Booyaka101/diskstack/blob/main/CHANGELOG.md"
+Sponsor = "https://github.com/sponsors/Booyaka101"
 
 [project.scripts]
 diskstack = "diskstack.cli:main"
