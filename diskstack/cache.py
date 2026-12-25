@@ -27,12 +27,13 @@ DIR_NAME = '.diskstack-cache'
 SUFFIX = '.dsc'
 NOTE_SUFFIX = '.dsn'
 MAGIC = b'DSKC'
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 MAX_BYTES = 512 * 1024 * 1024
 
 _HEADER = struct.Struct('<4sHI')
 # cyl, head, sector id, revolution, crc flags, codec, address mark, lengths.
-_RECORD = struct.Struct('<HBHHBBBHB')
+# n_check is uint16 so Apple II's 343-byte raw 6-and-2 nibble stream fits.
+_RECORD = struct.Struct('<HBHHBBBHH')
 _FLUX_HEADER = struct.Struct('<dIddI')
 _BLOCK = 1 << 20
 

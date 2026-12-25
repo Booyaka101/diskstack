@@ -24,8 +24,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
-from diskstack.candidates import Candidate, verify_sector
+from diskstack.candidates import (APPLE2_GCR, C64_GCR, GCR_CODECS,
+                                  Candidate, verify_sector)
 from diskstack.filler import make_filler
+from diskstack.gcr import APPLE2_NIBBLE_LEN, decode_apple2_nibbles
 from diskstack.soft_flux import (MIN_REVOLUTIONS, SOFT_FLUX, SOFT_FLUX_ERASURE,
                                  soft_stack_sector)
 
@@ -188,12 +190,142 @@ def _check_trials(group: Sequence[Candidate]) -> List[Tuple[int, bytes]]:
     return trials
 
 
+def _per_source_values(pairs: Sequence[Tuple[Candidate, bytes]]) -> List[bytes]:
+    """One majority-collapsed byte sequence per input file, best source first."""
+    by_source: Dict[Path, List[bytes]] = {}
+    for cand, seq in pairs:
+        by_source.setdefault(cand.source, []).append(seq)
+    return [majority_bytes(v) for v in by_source.values()]
+
+
 def _per_source(group: Sequence[Candidate]) -> List[bytes]:
     """One payload per input file, best source first."""
-    by_source: Dict[Path, List[bytes]] = {}
-    for cand in group:
-        by_source.setdefault(cand.source, []).append(cand.data)
-    return [majority_bytes(v) for v in by_source.values()]
+    return _per_source_values([(c, c.data) for c in group])
+
+
+def _distinct_read_count(cands: Iterable[Candidate]) -> int:
+    """Count independent ``(source, rev)`` reads (ignoring repeated --pll)."""
+    return len({(c.source, c.rev) for c in cands})
+
+
+def _all_positions_confirmed(voted: bytes,
+                             pairs: Sequence[Tuple[Candidate, bytes]],
+                             min_agree: int = 2) -> bool:
+    """True when every byte of ``voted`` is supported by >= ``min_agree``
+    distinct ``(source, rev)`` attempts.
+
+    GCR checksums are narrow (8-bit XOR on C64, 6-bit XOR on Apple II), so
+    requiring per-position confirmation prevents a 1-vs-1 tie-break or random
+    collision from passing as a verified recovery.
+    """
+    if len({(c.source, c.rev) for c, _ in pairs}) < min_agree:
+        return False
+    for i, byte in enumerate(voted):
+        if len({(c.source, c.rev)
+                for c, seq in pairs if seq[i] == byte}) < min_agree:
+            return False
+    return True
+
+
+def _vote_c64(usable: Sequence[Candidate],
+              res: Resolution) -> Optional[Resolution]:
+    """Vote on Commodore GCR payloads with >=2 read confirmation on data+csum."""
+    pairs = [(c, c.data) for c in usable]
+    confirmed_trials = [
+        (mark, check) for mark, check in _check_trials(usable)
+        if _distinct_read_count(c for c in usable if c.check == check) >= 2
+    ]
+    if not confirmed_trials:
+        return None
+    for method, data in reconstructions(usable):
+        if method in METHODS[:2]:
+            if not _all_positions_confirmed(data, pairs):
+                continue
+        elif _distinct_read_count(c for c in usable if c.data == data) < 2:
+            continue
+        if any(verify_sector(C64_GCR, mark, data, check)
+               for mark, check in confirmed_trials):
+            res.data, res.status, res.method = data, VOTED, method
+            res.verified = True
+            matched = [c for c in usable if c.data == data]
+            res.agreement = len(matched)
+            res.sources = [Contribution(c.source, c.rev)
+                           for c in matched or usable]
+            return res
+    return None
+
+
+def _vote_apple2(usable: Sequence[Candidate],
+                 res: Resolution) -> Optional[Resolution]:
+    """Vote on raw 343-byte Apple II 6-and-2 nibbles before XOR integration.
+
+    Differential XOR propagates a single damaged disk nibble through every
+    subsequent payload byte, so voting must happen on ``Candidate.check``
+    (the raw 343-byte disk nibble stream) before decoding.
+    """
+    nibbled = [c for c in usable if len(c.check) == APPLE2_NIBBLE_LEN]
+    if _distinct_read_count(nibbled) < 2:
+        return None
+    pairs = [(c, c.check) for c in nibbled]
+    mark = nibbled[0].mark
+    plain, per_source = METHODS[:2]
+    seen = set()
+    candidates_343 = [
+        (plain, majority_bytes([c.check for c in nibbled])),
+        (per_source, majority_bytes(_per_source_values(pairs))),
+    ]
+    for method, nibbles in candidates_343:
+        if nibbles in seen:
+            continue
+        seen.add(nibbles)
+        if not _all_positions_confirmed(nibbles, pairs):
+            continue
+        decoded, status = decode_apple2_nibbles(nibbles)
+        if status == 0 and verify_sector(APPLE2_GCR, mark, decoded, nibbles):
+            res.data, res.status, res.method = decoded, VOTED, method
+            res.verified = True
+            matched = [c for c in nibbled if c.check == nibbles]
+            res.agreement = len(matched)
+            res.sources = [Contribution(c.source, c.rev)
+                           for c in matched or nibbled]
+            return res
+
+    # Cross-check torn checksum byte: require >=2 distinct reads on both the
+    # 342-byte body and the trailing checksum nibble.
+    bodies: List[bytes] = []
+    tails: List[bytes] = []
+    seen_b, seen_t = set(), set()
+    for cand in nibbled:
+        b, t = cand.check[:APPLE2_NIBBLE_LEN - 1], cand.check[-1:]
+        if b not in seen_b:
+            seen_b.add(b)
+            if _distinct_read_count(
+                    c for c in nibbled
+                    if c.check[:APPLE2_NIBBLE_LEN - 1] == b) >= 2:
+                bodies.append(b)
+        if t not in seen_t:
+            seen_t.add(t)
+            if _distinct_read_count(
+                    c for c in nibbled if c.check[-1:] == t) >= 2:
+                tails.append(t)
+    for b in bodies:
+        for t in tails:
+            nibbles = b + t
+            if nibbles in seen:
+                continue
+            seen.add(nibbles)
+            decoded, status = decode_apple2_nibbles(nibbles)
+            if status == 0 and verify_sector(
+                    APPLE2_GCR, mark, decoded, nibbles):
+                res.data, res.status, res.method = decoded, VOTED, METHODS[2]
+                res.verified = True
+                matched = [c for c in nibbled
+                           if c.check[:APPLE2_NIBBLE_LEN - 1] == b]
+                res.agreement = len(matched)
+                res.sources = [Contribution(c.source, c.rev)
+                               for c in matched or nibbled]
+                return res
+    return None
 
 
 def reconstructions(group: Sequence[Candidate]) -> Iterator[Tuple[str, bytes]]:
@@ -268,22 +400,32 @@ def resolve(key: Tuple[int, int, int], size: int,
 
     if vote and len(usable) > 1:
         codec = usable[0].codec
-        trials = _check_trials(usable)
-        for method, data in reconstructions(usable):
-            if any(verify_sector(codec, mark, data, check)
-                   for mark, check in trials):
-                res.data, res.status, res.method = data, VOTED, method
-                res.verified = True
-                matched = [c for c in usable if c.data == data]
-                res.agreement = len(matched)
-                res.sources = [Contribution(c.source, c.rev)
-                               for c in matched or usable]
-                return res
+        if codec == C64_GCR:
+            recovered = _vote_c64(usable, res)
+            if recovered is not None:
+                return recovered
+        elif codec == APPLE2_GCR:
+            recovered = _vote_apple2(usable, res)
+            if recovered is not None:
+                return recovered
+        else:
+            trials = _check_trials(usable)
+            for method, data in reconstructions(usable):
+                if any(verify_sector(codec, mark, data, check)
+                       for mark, check in trials):
+                    res.data, res.status, res.method = data, VOTED, method
+                    res.verified = True
+                    matched = [c for c in usable if c.data == data]
+                    res.agreement = len(matched)
+                    res.sources = [Contribution(c.source, c.rev)
+                                   for c in matched or usable]
+                    return res
 
-        # Soft-decision flux pooling fallback: only reached when byte-wise
-        # voting left the sector unresolved and >=2 distinct revolutions share
-        # valid IDAM/DAM timing anchors.
-        if soft_flux:
+        # Soft-decision flux pooling fallback: disabled for GCR codecs whose
+        # narrow checksums (6-bit/8-bit) invite false positives under bit-flip
+        # search.  Only reached for IBM/Amiga when >=2 distinct revolutions
+        # share valid IDAM/DAM timing anchors.
+        if soft_flux and codec not in GCR_CODECS:
             anchored: List[Candidate] = []
             seen_revs = set()
             for cand in usable:
