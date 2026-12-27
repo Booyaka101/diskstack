@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.0 - Unreleased
+
+- Ported diskstack from Python to a standalone Rust binary (`edition = "2021"`,
+  MSRV `1.85`) with zero runtime dependencies and native Rayon multi-threaded
+  track decoding.
+- Preserved byte-for-byte parity across all 18 supported disk formats (IBM
+  FM/MFM, AmigaDOS MFM, Commodore 1541/1571 GCR, Apple II 16-sector GCR),
+  all flux and sector containers (`.scp`, KryoFlux `.raw`, `.hfe` v1/v3,
+  `.imd`, `.img`/`.ima`/`.st`, `.adf`, `.d64`, `.d71`, `.do`, `.po`, `.dsk`),
+  byte-wise voting, soft-decision flux LLR pooling and bounded erasure
+  decoding, `.diskstack-cache` v3 format, JSON report schema v1, stdout
+  tables, `gw read` trackspecs, and exit codes.
+- Replaced Python packaging and CI/release workflows with cross-platform Rust
+  CI (`ubuntu-latest`, `macos-latest`, `windows-latest`) and GitHub Release
+  binary builds (`diskstack.exe`, `diskstack-linux-x86_64`,
+  `diskstack-macos-aarch64`, `SHA256SUMS.txt`). PyPI remains frozen at `1.2.0`.
+
 ## 1.2.0 - 2026-12-25
 
 - Adds pure-Python GCR multi-dump recovery for Commodore 1541/1571 (`.d64`,

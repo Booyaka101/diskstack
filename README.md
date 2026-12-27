@@ -10,24 +10,23 @@
   <a href="#quick-start"><picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg">
-    <img alt="Install via PyPI" src=".github/assets/btn-1-light.svg" height="34">
+    <img alt="Quick Start" src=".github/assets/btn-1-light.svg" height="34">
   </picture></a>
   <a href="#how-it-decides"><picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg">
     <img alt="How it decides" src=".github/assets/btn-2-light.svg" height="34">
   </picture></a>
-  <a href="https://github.com/Booyaka101/diskstack/releases/tag/v1.2.0"><picture>
+  <a href="https://github.com/Booyaka101/diskstack/releases"><picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg">
-    <img alt="Release v1.2.0" src=".github/assets/btn-3-light.svg" height="34">
+    <img alt="GitHub Releases" src=".github/assets/btn-3-light.svg" height="34">
   </picture></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/Booyaka101/diskstack/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/diskstack/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;labelColor=181816&amp;color=1f6f4a"></a>
-  <a href="https://pypi.org/project/diskstack/"><img alt="PyPI" src="https://img.shields.io/pypi/v/diskstack?style=flat-square&amp;label=PYPI&amp;labelColor=181816&amp;color=c24d2c"></a>
-  <a href="https://pypi.org/project/diskstack/"><img alt="Python" src="https://img.shields.io/pypi/pyversions/diskstack?style=flat-square&amp;label=PYTHON&amp;labelColor=181816&amp;color=5c5a54"></a>
+  <a href="https://github.com/Booyaka101/diskstack/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/Booyaka101/diskstack?style=flat-square&amp;label=RELEASE&amp;labelColor=181816&amp;color=c24d2c"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/Booyaka101/diskstack?style=flat-square&amp;label=LICENSE&amp;labelColor=181816&amp;color=5c5a54"></a>
 </p>
 
@@ -45,7 +44,7 @@ Merge several dumps of one floppy disk into the best possible image, and get tol
   </picture>
 </p>
 
-The loop in that replay re-reads three tracks instead of eighty, so the drive spends seconds on the media rather than minutes. Repeat until the unresolved count reaches zero or stops moving. diskstack reads the report it is about to overwrite, so it tells you whether the new capture recovered sectors or changed nothing. It also keeps the decoded flux, so the second run only decodes the capture you just added: re-running the three-capture merge takes 0.4 seconds against 6.5 the first time. The full session is in [examples/console-session.txt](examples/console-session.txt) and the report it wrote is in [examples/diskstack-report.json](examples/diskstack-report.json).
+The loop in that replay re-reads three tracks instead of eighty, so the drive spends seconds on the media rather than minutes. Repeat until the unresolved count reaches zero or stops moving. diskstack reads the report it is about to overwrite, so it tells you whether the new capture recovered sectors or changed nothing. It also keeps the decoded flux in `.diskstack-cache`, so repeat runs only decode captures you just added. The full session is in [examples/console-session.txt](examples/console-session.txt) and the report it wrote is in [examples/diskstack-report.json](examples/diskstack-report.json).
 
 <p>
   <picture>
@@ -57,11 +56,15 @@ The loop in that replay re-reads three tracks instead of eighty, so the drive sp
 
 ## Quick Start
 
+Download a standalone binary from [GitHub Releases](https://github.com/Booyaka101/diskstack/releases) (`diskstack.exe`, `diskstack-linux-x86_64`, or `diskstack-macos-aarch64`, verified against `SHA256SUMS.txt`), or build from source with Rust 1.85 or newer:
+
 ```sh
-pip install diskstack
+cargo install --path .
 ```
 
-Python 3.11 or newer. No hardware, no network, no configuration.
+> **Note on PyPI:** The legacy Python package on PyPI is frozen at `1.2.0`. Starting with `2.0.0`, diskstack is a single standalone Rust binary with zero runtime dependencies, distributed via GitHub Releases and Cargo.
+
+No hardware, no network, no runtime interpreter, no configuration.
 
 ```sh
 diskstack disk_a.scp disk_b.scp disk_c.img -o merged.img
@@ -78,7 +81,7 @@ For KryoFlux, name any one of the per-track stream files and the rest of the set
 
 Output is a sector image: `.img`, `.ima`, `.st`, `.adf`, `.imd`, `.d64`, `.d71`, `.do`, `.po` or `.dsk`. Flux goes in but never comes out. Along with it you get `diskstack-report.json` next to the image and the track table on stdout.
 
-Formats understood are IBM FM and MFM (PC 160K through 2.88M, Atari ST), AmigaDOS MFM, Commodore 1541/1571 GCR (`commodore.1541`, `commodore.1571`), and Apple II 16-sector GCR (`apple2.appledos.140`, `apple2.prodos.140`, `apple2.nofs.140`), all in pure Python with no C-extension dependency. `diskstack --list-formats` prints the list. Detection is automatic; `--format ibm.720`, `--format commodore.1541`, or `--format apple2.prodos.140` overrides it.
+Formats understood are IBM FM and MFM (PC 160K through 2.88M, Atari ST), AmigaDOS MFM, Commodore 1541/1571 GCR (`commodore.1541`, `commodore.1571`), and Apple II 16-sector GCR (`apple2.appledos.140`, `apple2.prodos.140`, `apple2.nofs.140`), all implemented natively in Rust. `diskstack --list-formats` prints the list. Detection is automatic; `--format ibm.720`, `--format commodore.1541`, or `--format apple2.prodos.140` overrides it.
 
 Exit code `0` means every sector is confirmed and `2` means something is still unresolved, so a retry loop can be scripted.
 
@@ -169,7 +172,7 @@ That second run produced a file byte-identical to the original disk image.
 
 ### Validation, honestly
 
-The three-capture test builds genuine SuperCard Pro flux from a real PC floppy image, damages each capture a different way, gives each its own index phase and its own motor speed within 1.5 percent, and asserts the merged output is byte-identical to the original. AmigaDOS, Commodore 1541 across all four speed zones (3.25 to 4.00 us), and Apple II DOS 3.3 / ProDOS get the same real-flux encode, damage, phase/RPM drift, and byte-identical merge treatment. That is a real decode of real flux, but the damage is synthetic. It has not yet been run against dumps of a genuinely deteriorated disk.
+The three-capture test builds genuine SuperCard Pro flux from a PC floppy image, damages each capture a different way, gives each its own index phase and its own motor speed within 1.5 percent, and asserts the merged output is byte-identical to the original. AmigaDOS, Commodore 1541 across all four speed zones (3.25 to 4.00 us), and Apple II DOS 3.3 / ProDOS get the same real-flux encode, damage, phase/RPM drift, and byte-identical merge treatment. That is a real decode of real flux, but the damage is synthetic. It has not yet been run against dumps of a genuinely deteriorated disk.
 
 If you have a disk that needs several passes, I would like to see the report. Open an issue with the `diskstack-report.json` and what the disk is.
 
@@ -189,7 +192,7 @@ If you have a disk that needs several passes, I would like to see the report. Op
 ```
   -o, --output PATH               Merged sector image to write (.img, .ima,
                                   .st, .adf, .imd, .d64, .d71, .do, .po,
-                                  .dsk).  [required]
+                                  .dsk).
   -r, --report PATH               JSON report path  [default: diskstack-
                                   report.json beside the output]
   --no-report                     Do not write the JSON report.
@@ -203,7 +206,7 @@ If you have a disk that needs several passes, I would like to see the report. Op
                                   decode each capture several ways and let the
                                   results compete.
   --revs N                        Use only the first N revolutions of each
-                                  flux capture [default: all of them]  [x>=1]
+                                  flux capture [default: all of them]
   --keep-filler                   Trust sectors written as '-=[BAD SECTOR]=-'
                                   filler instead of treating them as failed
                                   reads.
@@ -213,8 +216,8 @@ If you have a disk that needs several passes, I would like to see the report. Op
                                   filler, or zeroes.  [default: best]
   --no-vote                       Skip the byte-wise majority vote; keep only
                                   sectors whose own CRC passes.
-  -j, --jobs N                    Worker processes for decoding flux [default:
-                                  one per core, up to 8]  [x>=0]
+  -j, --jobs N                    Worker threads for decoding flux [default:
+                                  one per core, up to 8]
   --cache DIR                     Where to keep decoded flux between runs
                                   [default: .diskstack-cache beside the
                                   output]
@@ -228,7 +231,7 @@ If you have a disk that needs several passes, I would like to see the report. Op
   -h, --help                      Show this message and exit.
 ```
 
-Decoding flux is the slow part, so it runs one track per core by default. A three-capture 40-cylinder merge takes about six seconds on eight cores against half a minute on one. `--jobs 1` forces the single-process path, which is also what happens automatically if the worker pool cannot start.
+Decoding flux runs tracks in parallel across a Rayon thread pool (one worker per core up to 8 by default; `--jobs 1` runs single-threaded).
 
 `--pll` is worth knowing about. Repeating it decodes each flux capture several ways, and since two PLL settings disagree about different marginal bitcells, they become independent attempts that the vote can use:
 
@@ -238,7 +241,7 @@ diskstack a.scp b.scp -o merged.img --pll period=5:phase=60 --pll lowpass=1.5
 
 It applies to every flux container, `.scp`, `.raw` and `.hfe` alike.
 
-Decoded flux is kept in `.diskstack-cache` beside the output, along with the detected disk format, so a re-run only pays for the captures it has not seen. An entry is named for a hash of the input's bytes and of every setting that changes the decode, which means a fresh dump written over the same filename is a new entry rather than a stale hit, and a capture that moved or was renamed still counts as one it has seen. `--cache DIR` puts it somewhere else, `--no-cache` turns it off, and deleting the directory costs nothing but the next decode. It drops its least recently used entries once it passes 512 MB; three captures of a 360K disk take 377 KB.
+Decoded flux is kept in `.diskstack-cache` beside the output, along with the detected disk format, so a re-run only pays for the captures it has not seen. An entry is named for a BLAKE2b hash of the input's bytes and of every setting that changes the decode, which means a fresh dump written over the same filename is a new entry rather than a stale hit, and a capture that moved or was renamed still counts as one it has seen. `--cache DIR` puts it somewhere else, `--no-cache` turns it off, and deleting the directory costs nothing but the next decode. It drops its least recently used entries once it passes 512 MB.
 
 </details>
 
@@ -286,24 +289,22 @@ No Macintosh variable-speed GCR and no Apple II 13-sector (5-and-3) GCR. No writ
 <summary><strong>Tests and Development</strong></summary>
 
 ```sh
-pip install -e ".[dev]"
-python tests/fixtures/make_fixtures.py     # downloads 360 KB, writes 55 MB
-python -m pytest tests -q
-ruff check .
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --locked
+cargo build --release --locked
 ```
 
-The fixture builder needs the network once. Everything else runs offline.
+Everything builds and tests completely offline.
 
 </details>
 
 <details>
 <summary><strong>Built on Greaseweazle and License</strong></summary>
 
-The flux and sector decoders are [Greaseweazle's](https://github.com/keirf/greaseweazle), vendored under `diskstack/_vendor/greaseweazle` because Greaseweazle is not published on PyPI. It is public domain under the Unlicense. `tools/vendor.py` regenerates the tree from a pinned commit and applies every local change; `NOTICE` lists them.
+The flux PLL, container readers (SCP, KryoFlux, HFE, IMD), and disk geometry tables are ported cleanly to Rust from [Greaseweazle](https://github.com/keirf/greaseweazle), which is public domain under the Unlicense. See `NOTICE` for attribution and local behavior details.
 
-Runtime dependencies are `click`, `bitarray` and `crcmod`. The last two are what the vendored decoders need.
-
-**License:** MIT. See `LICENSE`, and `NOTICE` for the vendored code.
+**License:** MIT. See `LICENSE` and `NOTICE`.
 
 </details>
 

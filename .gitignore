@@ -1,15 +1,16 @@
+/target/
+.diskstack-cache/
+
+# Local test fixtures and legacy Python build directories (if present)
+tests/fixtures/*.img
+tests/fixtures/*.scp
+tests/fixtures/LICENSE.txt
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
 build/
 dist/
 *.egg-info/
 .venv/
 venv/
-.diskstack-cache/
-
-# Test fixtures: the source image is downloaded and the flux is generated.
-# tests/fixtures/make_fixtures.py rebuilds all of it.
-tests/fixtures/*.img
-tests/fixtures/*.scp
-tests/fixtures/LICENSE.txt
