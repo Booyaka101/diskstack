@@ -148,7 +148,7 @@ impl ScpImage {
                 thdr = &thdr[12..];
             }
             let s_off = u32::from_le_bytes([thdr[8], thdr[9], thdr[10], thdr[11]]) as usize;
-            let end_off = e_off.saturating_add(e_nr * 2);
+            let end_off = e_off.saturating_add(e_nr.saturating_mul(2));
             if s_off == end_off {
                 continue;
             }
@@ -157,7 +157,7 @@ impl ScpImage {
             if slice_start > slice_end || slice_end > dat.len() {
                 return Err(DiskStackError::new("truncated or corrupt scp file"));
             }
-            let splice = splices.as_ref().map(|sp| sp[trknr]);
+            let splice = splices.as_ref().and_then(|sp| sp.get(trknr).copied());
             to_track.insert(
                 trknr,
                 ScpTrack {

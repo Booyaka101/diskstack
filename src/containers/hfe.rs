@@ -55,8 +55,12 @@ impl HfeImage {
             return Err(DiskStackError::new("HFE: Invalid bitrate"));
         }
 
-        let tlut_start = tlut_base * 512;
-        let tlut_end = tlut_start + n_cyl * 4;
+        let tlut_start = tlut_base
+            .checked_mul(512)
+            .ok_or_else(|| DiskStackError::new("truncated or corrupt hfe file"))?;
+        let tlut_end = tlut_start
+            .checked_add(n_cyl * 4)
+            .ok_or_else(|| DiskStackError::new("truncated or corrupt hfe file"))?;
         if tlut_end > dat.len() {
             return Err(DiskStackError::new("truncated or corrupt hfe file"));
         }
@@ -71,12 +75,18 @@ impl HfeImage {
                 let mut todo = length / 2;
                 let mut tdat = Vec::with_capacity(todo);
                 while todo > 0 {
-                    let d_off = offset * 512 + side * 256;
+                    let d_off = offset
+                        .checked_mul(512)
+                        .and_then(|v| v.checked_add(side * 256))
+                        .ok_or_else(|| DiskStackError::new("truncated or corrupt hfe file"))?;
                     let d_nr = todo.min(256);
-                    if d_off + d_nr > dat.len() {
+                    let d_end = d_off
+                        .checked_add(d_nr)
+                        .ok_or_else(|| DiskStackError::new("truncated or corrupt hfe file"))?;
+                    if d_end > dat.len() {
                         return Err(DiskStackError::new("truncated or corrupt hfe file"));
                     }
-                    tdat.extend_from_slice(&dat[d_off..d_off + d_nr]);
+                    tdat.extend_from_slice(&dat[d_off..d_end]);
                     todo -= d_nr;
                     offset += 1;
                 }
@@ -189,6 +199,11 @@ fn hfev3_mk_track(cyl: usize, head: usize, tdat: &[u8]) -> Result<MasterTrack> {
 
     let bit_ticks: Vec<f64> = ticks.into_iter().map(f64::from).collect();
     let total_ticks: f64 = bit_ticks.iter().sum();
+    if bits.is_empty() || total_ticks <= 0.0 {
+        return Err(DiskStackError::new(format!(
+            "T{cyl}.{head}: HFEv3: Empty track"
+        )));
+    }
     let mut mt = MasterTrack::new(bits, total_ticks / 36e6);
     mt.bit_ticks = Some(bit_ticks);
     mt.weak = weak;

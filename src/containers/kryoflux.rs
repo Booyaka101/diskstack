@@ -82,7 +82,7 @@ impl KryoFluxImage {
                 if oob_op == OOB_EOF {
                     break;
                 }
-                if idx + oob_sz > dat.len() {
+                if idx.checked_add(oob_sz).is_none_or(|end| end > dat.len()) {
                     return Err(DiskStackError::new("truncated or corrupt kryoflux file"));
                 }
                 if oob_op == OOB_INDEX && oob_sz >= 4 {
@@ -94,7 +94,9 @@ impl KryoFluxImage {
                     let info = String::from_utf8_lossy(&dat[idx..idx + oob_sz - 1]);
                     if let Some(val) = extract_kv(&info, "sck=") {
                         if let Ok(parsed) = val.parse::<f64>() {
-                            sck = parsed;
+                            if parsed.is_finite() && parsed > 0.0 {
+                                sck = parsed;
+                            }
                         }
                     }
                 }
@@ -159,7 +161,7 @@ impl KryoFluxImage {
                 if oob_op == OOB_EOF {
                     break;
                 }
-                if idx + oob_sz > dat.len() {
+                if idx.checked_add(oob_sz).is_none_or(|end| end > dat.len()) {
                     return Err(DiskStackError::new("truncated or corrupt kryoflux file"));
                 }
                 if (oob_op == OOB_STREAM_INFO || oob_op == OOB_STREAM_END) && oob_sz >= 4 {

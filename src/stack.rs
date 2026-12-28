@@ -133,6 +133,9 @@ pub fn rank_sources(candidates: &[Candidate], order: &[PathBuf]) -> Vec<PathBuf>
 }
 
 pub fn largest_cluster<'a>(values: &[&'a [u8]]) -> (&'a [u8], usize) {
+    if values.is_empty() {
+        return (&[], 0);
+    }
     let mut counts: HashMap<&'a [u8], usize> = HashMap::new();
     for &v in values {
         *counts.entry(v).or_insert(0) += 1;
@@ -147,6 +150,9 @@ pub fn largest_cluster<'a>(values: &[&'a [u8]]) -> (&'a [u8], usize) {
 }
 
 pub fn majority_bytes(values: &[&[u8]]) -> Vec<u8> {
+    if values.is_empty() {
+        return Vec::new();
+    }
     let len = values[0].len();
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
@@ -175,6 +181,19 @@ pub fn majority_bytes(values: &[&[u8]]) -> Vec<u8> {
     out
 }
 
+fn most_common_first<T: Copy + PartialEq>(items: impl Iterator<Item = T>) -> Option<T> {
+    let mut counts: Vec<(T, usize)> = Vec::new();
+    for item in items {
+        if let Some(entry) = counts.iter_mut().find(|(v, _)| *v == item) {
+            entry.1 += 1;
+        } else {
+            counts.push((item, 1));
+        }
+    }
+    let best = counts.iter().map(|&(_, c)| c).max()?;
+    counts.into_iter().find(|&(_, c)| c == best).map(|(v, _)| v)
+}
+
 fn check_trials(group: &[&Candidate]) -> Vec<(u8, Vec<u8>)> {
     let mut trials: Vec<(u8, Vec<u8>)> = Vec::new();
     let mut seen: HashSet<(u8, Vec<u8>)> = HashSet::new();
@@ -192,44 +211,12 @@ fn check_trials(group: &[&Candidate]) -> Vec<(u8, Vec<u8>)> {
         .filter(|c| !c.check.is_empty())
         .collect();
     if with_check.len() > 1 {
-        let mut len_counts: Vec<(usize, usize)> = Vec::new();
-        for &c in &with_check {
-            if let Some(entry) = len_counts.iter_mut().find(|(l, _)| *l == c.check.len()) {
-                entry.1 += 1;
-            } else {
-                len_counts.push((c.check.len(), 1));
-            }
-        }
-        let best_len = len_counts
-            .iter()
-            .max_by(|a, b| a.1.cmp(&b.1))
-            .map(|&(l, _)| l)
-            .unwrap();
-        // Match Python Counter.most_common(1): ties keep first seen length.
-        let best_count = len_counts.iter().map(|&(_, c)| c).max().unwrap_or(0);
-        let size = len_counts
-            .iter()
-            .find(|&&(_, c)| c == best_count)
-            .map_or(best_len, |&(l, _)| l);
-
+        let size = most_common_first(with_check.iter().map(|c| c.check.len())).unwrap();
         let same: Vec<&Candidate> = with_check
             .into_iter()
             .filter(|c| c.check.len() == size)
             .collect();
-        let mut mark_counts: Vec<(u8, usize)> = Vec::new();
-        for &c in &same {
-            if let Some(e) = mark_counts.iter_mut().find(|(m, _)| *m == c.mark) {
-                e.1 += 1;
-            } else {
-                mark_counts.push((c.mark, 1));
-            }
-        }
-        let max_m = mark_counts.iter().map(|&(_, c)| c).max().unwrap_or(0);
-        let voted_mark = mark_counts
-            .iter()
-            .find(|&&(_, c)| c == max_m)
-            .map(|&(m, _)| m)
-            .unwrap();
+        let voted_mark = most_common_first(same.iter().map(|c| c.mark)).unwrap();
         let slices: Vec<&[u8]> = same.iter().map(|c| c.check.as_slice()).collect();
         let voted = (voted_mark, majority_bytes(&slices));
         if seen.insert(voted.clone()) {

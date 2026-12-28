@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 - Unreleased
+## 2.0.0 - 2026-12-28
 
 - Ported diskstack from Python to a standalone Rust binary (`edition = "2021"`,
   MSRV `1.85`) with zero runtime dependencies and native Rayon multi-threaded

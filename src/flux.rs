@@ -171,13 +171,24 @@ impl Pll {
             }
             match k {
                 "period" => {
-                    pll.period_adj_pct = v.parse::<i32>().map_err(|_| Self::bad_spec(spec))?;
+                    let pct = v.parse::<i32>().map_err(|_| Self::bad_spec(spec))?;
+                    if !(0..=100).contains(&pct) {
+                        return Err(Self::bad_spec(spec));
+                    }
+                    pll.period_adj_pct = pct;
                 }
                 "phase" => {
-                    pll.phase_adj_pct = v.parse::<i32>().map_err(|_| Self::bad_spec(spec))?;
+                    let pct = v.parse::<i32>().map_err(|_| Self::bad_spec(spec))?;
+                    if !(0..=100).contains(&pct) {
+                        return Err(Self::bad_spec(spec));
+                    }
+                    pll.phase_adj_pct = pct;
                 }
                 "lowpass" => {
                     let us = v.parse::<f64>().map_err(|_| Self::bad_spec(spec))?;
+                    if !us.is_finite() || us < 0.0 {
+                        return Err(Self::bad_spec(spec));
+                    }
                     pll.lowpass_thresh = Some(us / 1e6);
                 }
                 _ => return Err(Self::bad_spec(spec)),
@@ -237,6 +248,13 @@ impl MasterTrack {
         }
         let mut bit_ticks = self.bit_ticks.clone().unwrap_or_else(|| vec![1.0; bitlen]);
         let ticks_to_index: f64 = bit_ticks.iter().sum();
+        if !ticks_to_index.is_finite()
+            || ticks_to_index <= 0.0
+            || !self.time_per_rev.is_finite()
+            || self.time_per_rev <= 0.0
+        {
+            return Flux::new(Vec::new(), Vec::new(), 40e6, true);
+        }
 
         // Weak regions: insert a flux transition every 32 bitcells.
         for &(s, n) in &self.weak {
@@ -320,6 +338,15 @@ impl PllTrack {
         if let Some(tpr) = time_per_rev {
             freq *= flux.time_per_rev() / tpr;
         }
+        if !freq.is_finite() || freq <= 0.0 || !clock.is_finite() || clock <= 0.0 {
+            return Self {
+                clock,
+                time_per_rev,
+                bits: BitVec::new(),
+                time_array: Vec::new(),
+                revolutions: Vec::new(),
+            };
+        }
 
         let clock_min = clock * (1.0 - clock_max_adj);
         let clock_max = clock * (1.0 + clock_max_adj);
@@ -362,11 +389,12 @@ impl PllTrack {
             &flux.list
         };
 
+        const MAX_TRACK_BITS: usize = 2_000_000;
         let sum_idx: f64 = flux.index_list.iter().sum();
         let sum_flux: f64 = flux_slice.iter().sum();
         let tail = (sum_idx - sum_flux + clock * freq * 2.0).max(0.0);
 
-        let est_bits = ((sum_idx / freq) / clock).max(0.0) as usize + 128;
+        let est_bits = (((sum_idx / freq) / clock).clamp(0.0, 1_000_000.0) as usize) + 128;
         let mut bits = BitVec::with_capacity(est_bits);
         let mut time_array = Vec::with_capacity(est_bits);
         let mut revolutions = Vec::with_capacity(flux.index_list.len());
@@ -388,7 +416,13 @@ impl PllTrack {
         let mut to_index = next_index();
 
         for &x in flux_slice.iter().chain(std::iter::once(&tail)) {
+            if !x.is_finite() || x < 0.0 {
+                continue;
+            }
             ticks += x / freq;
+            if !ticks.is_finite() {
+                break;
+            }
             if ticks < cur_clock * 0.5 {
                 continue;
             }
@@ -398,8 +432,14 @@ impl PllTrack {
                 if ticks < cur_clock * 0.5 {
                     break;
                 }
+                if bits.len() >= MAX_TRACK_BITS {
+                    break;
+                }
                 zeros += 1;
                 bits.push(false);
+            }
+            if bits.len() >= MAX_TRACK_BITS {
+                break;
             }
             bits.push(true);
 

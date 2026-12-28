@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::candidates::SourceInfo;
@@ -525,7 +526,9 @@ pub fn size_format(size: u64) -> Option<&'static str> {
 }
 
 fn detect_gcr_flat(kind: &str, size: u64) -> Option<&'static str> {
-    let sz = size as usize;
+    let Ok(sz) = usize::try_from(size) else {
+        return None;
+    };
     if kind == "d64"
         && matches!(
             sz,
@@ -546,7 +549,7 @@ fn detect_gcr_flat(kind: &str, size: u64) -> Option<&'static str> {
     None
 }
 
-fn bpb_geometry(dat: &[u8]) -> Option<Geometry> {
+fn bpb_geometry(dat: &[u8], file_size: u64) -> Option<Geometry> {
     if dat.len() < 512 {
         return None;
     }
@@ -557,7 +560,7 @@ fn bpb_geometry(dat: &[u8]) -> Option<Geometry> {
     if !matches!(bps, 128 | 256 | 512 | 1024) || spt == 0 || !matches!(heads, 1 | 2) {
         return None;
     }
-    if total == 0 || total * bps != dat.len() || total % (spt * heads) != 0 {
+    if total == 0 || (total as u64) * (bps as u64) != file_size || total % (spt * heads) != 0 {
         return None;
     }
     Some(Geometry {
@@ -780,11 +783,17 @@ pub fn detect_format(paths: &[PathBuf], pll: Option<&Pll>) -> Result<(String, St
                 tried.push(format!("{fname}: {size} bytes matches no format"));
                 continue;
             }
-            if kind != "adf" {
-                if let Ok(bytes) = std::fs::read(path) {
-                    if let Some(geom) = bpb_geometry(&bytes) {
-                        if let Some(name) = match_geometry(&geom) {
-                            return Ok((name.to_string(), format!("{fname} boot sector ({geom})")));
+            if kind != "adf" && size >= 512 {
+                let mut boot = [0u8; 512];
+                if let Ok(mut f) = std::fs::File::open(path) {
+                    if f.read_exact(&mut boot).is_ok() {
+                        if let Some(geom) = bpb_geometry(&boot, size) {
+                            if let Some(name) = match_geometry(&geom) {
+                                return Ok((
+                                    name.to_string(),
+                                    format!("{fname} boot sector ({geom})"),
+                                ));
+                            }
                         }
                     }
                 }

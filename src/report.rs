@@ -109,9 +109,9 @@ pub fn compare(previous: &serde_json::Value, result: &StackResult) -> Option<Pro
     let sectors = previous.get("sectors")?.as_array()?;
     let mut was: HashMap<SectorKey, bool> = HashMap::with_capacity(sectors.len());
     for s in sectors {
-        let cyl = s.get("cyl")?.as_u64()? as usize;
-        let head = s.get("head")?.as_u64()? as usize;
-        let sec_id = s.get("sec_id")?.as_u64()? as usize;
+        let cyl = usize::try_from(s.get("cyl")?.as_u64()?).ok()?;
+        let head = usize::try_from(s.get("head")?.as_u64()?).ok()?;
+        let sec_id = usize::try_from(s.get("sec_id")?.as_u64()?).ok()?;
         let status = s.get("status")?.as_str()?;
         was.insert((cyl, head, sec_id), status == CLEAN || status == VOTED);
     }
@@ -165,7 +165,7 @@ pub fn ranges(values: &[usize]) -> String {
                 start = Some(value);
                 prev = value;
             }
-            Some(s) if value == prev + 1 => {
+            Some(s) if prev.checked_add(1) == Some(value) => {
                 prev = value;
                 start = Some(s);
             }
@@ -276,7 +276,7 @@ pub fn render_table(headers: &[&str], rows: &[Vec<String>], align: &str) -> Stri
     let align_bytes = align.as_bytes();
     let fmt_line = |vals: &[&str]| -> String {
         let mut parts = Vec::with_capacity(ncols);
-        for (i, &val) in vals.iter().enumerate() {
+        for (i, &val) in vals.iter().take(ncols).enumerate() {
             let w = widths[i];
             let right = align_bytes.get(i).copied() == Some(b'r');
             if right {

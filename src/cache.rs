@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -26,6 +27,8 @@ const HEADER_SIZE: usize = 10;
 const RECORD_SIZE: usize = 14;
 const FLUX_HEADER_SIZE: usize = 32;
 const BLOCK_SIZE: usize = 1 << 20;
+const MAX_CACHE_BODY_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_FLUX_BIT_LENGTH: usize = 200_000;
 
 type Blake2b128 = Blake2b<U16>;
 
@@ -89,7 +92,7 @@ pub fn key(paths: &[PathBuf], spec: &str) -> std::io::Result<String> {
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);
     for b in digest {
-        hex.push_str(&format!("{b:02x}"));
+        let _ = write!(hex, "{b:02x}");
     }
     Ok(hex)
 }
@@ -115,16 +118,18 @@ fn parse_records(blob: &[u8], path: &Path, codecs: &[String]) -> Option<Vec<Cand
         pos += RECORD_SIZE;
 
         let codec = codecs.get(codec_idx)?;
-        if pos + n_data + n_check > end {
+        let data_end = pos.checked_add(n_data)?;
+        let check_end = data_end.checked_add(n_check)?;
+        if check_end > end {
             return None;
         }
-        let data = blob[pos..pos + n_data].to_vec();
-        pos += n_data;
-        let check = blob[pos..pos + n_check].to_vec();
-        pos += n_check;
+        let data = blob[pos..data_end].to_vec();
+        let check = blob[data_end..check_end].to_vec();
+        pos = check_end;
 
         let sec_flux = if (flags & 4) != 0 {
-            if pos + FLUX_HEADER_SIZE > end {
+            let hdr_end = pos.checked_add(FLUX_HEADER_SIZE)?;
+            if hdr_end > end {
                 return None;
             }
             let anchor_offset = f64::from_le_bytes(blob[pos..pos + 8].try_into().ok()?);
@@ -132,16 +137,31 @@ fn parse_records(blob: &[u8], path: &Path, codecs: &[String]) -> Option<Vec<Cand
             let clock = f64::from_le_bytes(blob[pos + 12..pos + 20].try_into().ok()?);
             let time_per_rev = f64::from_le_bytes(blob[pos + 20..pos + 28].try_into().ok()?);
             let n_deltas = u32::from_le_bytes(blob[pos + 28..pos + 32].try_into().ok()?) as usize;
-            pos += FLUX_HEADER_SIZE;
+            if bit_length == 0
+                || bit_length > MAX_FLUX_BIT_LENGTH
+                || !anchor_offset.is_finite()
+                || !clock.is_finite()
+                || clock <= 0.0
+                || !time_per_rev.is_finite()
+                || time_per_rev <= 0.0
+            {
+                return None;
+            }
+            pos = hdr_end;
             let deltas_bytes = n_deltas.checked_mul(8)?;
-            if pos + deltas_bytes > end {
+            let deltas_end = pos.checked_add(deltas_bytes)?;
+            if deltas_end > end {
                 return None;
             }
             let mut deltas = Vec::with_capacity(n_deltas);
-            for chunk in blob[pos..pos + deltas_bytes].chunks_exact(8) {
-                deltas.push(f64::from_le_bytes(chunk.try_into().ok()?));
+            for chunk in blob[pos..deltas_end].chunks_exact(8) {
+                let d = f64::from_le_bytes(chunk.try_into().ok()?);
+                if !d.is_finite() {
+                    return None;
+                }
+                deltas.push(d);
             }
-            pos += deltas_bytes;
+            pos = deltas_end;
             Some(SectorFlux {
                 deltas,
                 anchor_offset,
@@ -192,9 +212,15 @@ fn parse_entry(raw: &[u8], path: &Path) -> Option<(Vec<Candidate>, SourceInfo)> 
         return None;
     }
     let meta: CacheMeta = serde_json::from_slice(&raw[HEADER_SIZE..start]).ok()?;
-    let mut decoder = ZlibDecoder::new(&raw[start..]);
+    let decoder = ZlibDecoder::new(&raw[start..]);
     let mut body = Vec::new();
-    decoder.read_to_end(&mut body).ok()?;
+    decoder
+        .take(MAX_CACHE_BODY_BYTES + 1)
+        .read_to_end(&mut body)
+        .ok()?;
+    if body.len() as u64 > MAX_CACHE_BODY_BYTES {
+        return None;
+    }
     let cands = parse_records(&body, path, &meta.codecs)?;
     let unexpected: Vec<SectorKey> = meta
         .unexpected
@@ -259,28 +285,46 @@ pub fn store(directory: &Path, name: &str, cands: &[Candidate], info: &SourceInf
 
     let mut body = Vec::new();
     for c in cands {
-        let codec_idx = codecs.iter().position(|x| x == &c.codec).unwrap_or(0) as u8;
+        let Ok(codec_idx) = u8::try_from(codecs.iter().position(|x| x == &c.codec).unwrap_or(0))
+        else {
+            return;
+        };
+        let (Ok(cyl), Ok(head), Ok(sec_id), Ok(rev), Ok(n_data), Ok(n_check)) = (
+            u16::try_from(c.cyl),
+            u8::try_from(c.head),
+            u16::try_from(c.sec_id),
+            u16::try_from(c.rev),
+            u16::try_from(c.data.len()),
+            u16::try_from(c.check.len()),
+        ) else {
+            return;
+        };
         let mut flags = u8::from(c.id_crc_ok) | (u8::from(c.data_crc_ok) << 1);
         if let Some(sf) = c.flux.as_ref() {
             flags |= 4 | (u8::from(sf.id_crc_ok) << 3);
         }
-        body.extend_from_slice(&(c.cyl as u16).to_le_bytes());
-        body.push(c.head as u8);
-        body.extend_from_slice(&(c.sec_id as u16).to_le_bytes());
-        body.extend_from_slice(&(c.rev as u16).to_le_bytes());
+        body.extend_from_slice(&cyl.to_le_bytes());
+        body.push(head);
+        body.extend_from_slice(&sec_id.to_le_bytes());
+        body.extend_from_slice(&rev.to_le_bytes());
         body.push(flags);
         body.push(codec_idx);
         body.push(c.mark);
-        body.extend_from_slice(&(c.data.len() as u16).to_le_bytes());
-        body.extend_from_slice(&(c.check.len() as u16).to_le_bytes());
+        body.extend_from_slice(&n_data.to_le_bytes());
+        body.extend_from_slice(&n_check.to_le_bytes());
         body.extend_from_slice(&c.data);
         body.extend_from_slice(&c.check);
         if let Some(sf) = c.flux.as_ref() {
+            let (Ok(bit_len), Ok(n_deltas)) =
+                (u32::try_from(sf.bit_length), u32::try_from(sf.deltas.len()))
+            else {
+                return;
+            };
             body.extend_from_slice(&sf.anchor_offset.to_le_bytes());
-            body.extend_from_slice(&(sf.bit_length as u32).to_le_bytes());
+            body.extend_from_slice(&bit_len.to_le_bytes());
             body.extend_from_slice(&sf.clock.to_le_bytes());
             body.extend_from_slice(&sf.time_per_rev.to_le_bytes());
-            body.extend_from_slice(&(sf.deltas.len() as u32).to_le_bytes());
+            body.extend_from_slice(&n_deltas.to_le_bytes());
             for &d in &sf.deltas {
                 body.extend_from_slice(&d.to_le_bytes());
             }
@@ -347,8 +391,7 @@ pub fn prune(directory: &Path, max_bytes: u64) {
             .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_nanos());
         let size = meta.len();
         entries.push((mtime, size, p));
         total += size;

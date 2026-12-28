@@ -343,10 +343,7 @@ pub fn run(cli: Cli) -> Result<i32> {
     formats::check_writable(&output)?;
 
     let plls = parse_plls(&cli.pll)?;
-    let out_parent = output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let out_parent = output.parent().unwrap_or_else(|| Path::new(""));
     let cache_dir = if cli.no_cache {
         None
     } else {

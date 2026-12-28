@@ -2,29 +2,29 @@
   "title": "diskstack",
   "repo_slug": "diskstack",
   "category": "DATA RECOVERY / FLUX",
-  "meta_right": "v1.1.0 · PYTHON 3.11+ · MIT",
+  "meta_right": "v2.0.0 · RUST 1.85+ · MIT",
   "tagline": "Merge floppy dumps sector by sector, recover bad reads, and emit exact gw read retry commands.",
   "schematic": "radar",
   "status": "ok",
   "metrics": [
     ["INPUTS", "SCP, RAW, HFE, IMG"],
     ["RECOVERY", "Vote + soft-flux LLR"],
-    ["FORMATS", "IBM FM/MFM + Amiga"],
-    ["RUNTIME", "Python 3.11+ · 3 deps"]
+    ["FORMATS", "IBM, Amiga, C64, A2"],
+    ["RUNTIME", "Rust binary · 0 deps"]
   ],
   "buttons": [
-    {"label": "INSTALL VIA PYPI", "primary": true},
+    {"label": "DOWNLOAD BINARY", "primary": true},
     {"label": "HOW IT DECIDES"},
-    {"label": "RELEASE V1.1.0"}
+    {"label": "RELEASE v2.0.0"}
   ],
   "pipeline": [
     {
       "title": "Ingest",
-      "lines": [".scp .raw .hfe", ".img .ima .st .adf .imd"]
+      "lines": [".scp .raw .hfe", ".img .adf .imd .d64 .do"]
     },
     {
       "title": "Decode + Cache",
-      "lines": ["PLL per track & rev", ".diskstack-cache v2"]
+      "lines": ["Rayon PLL per track", ".diskstack-cache v3"]
     },
     {
       "title": "Group by ID",
@@ -46,7 +46,7 @@
       {"label": "Pass 1 clean (2 SCPs)", "pct": 0.992, "value": "714 / 720 sectors", "tone": "neutral"},
       {"label": "Pass 2 verified (+retry)", "pct": 1.0, "value": "720 / 720 (6 voted)", "tone": "forest"},
       {"label": "Retry track scope", "pct": 0.05, "value": "3 / 80 tracks (3.8%)", "tone": "accent"},
-      {"label": "Cached re-run (2/3 hit)", "pct": 0.062, "value": "0.4 s vs 6.5 s", "tone": "forest"}
+      {"label": "38-case parity suite", "pct": 0.046, "value": "2.6s vs 56s (Python)", "tone": "forest"}
     ]
   },
   "demo": {

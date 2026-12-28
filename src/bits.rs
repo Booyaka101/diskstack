@@ -192,6 +192,7 @@ impl BitVec {
         out
     }
 
+    #[must_use]
     pub fn slice(&self, start: usize, bit_len: usize) -> BitVec {
         if start >= self.len || bit_len == 0 {
             return BitVec::new();
@@ -210,6 +211,7 @@ impl BitVec {
         }
     }
 
+    #[must_use]
     pub fn rotate_left(&self, shift: usize) -> BitVec {
         if self.len == 0 {
             return BitVec::new();

@@ -56,7 +56,7 @@ impl ImdImage {
         let mut i = term + 1;
         let mut tracks = BTreeMap::new();
 
-        while i + 5 < dat.len() {
+        while i + 5 <= dat.len() {
             let mode_byte = dat[i];
             let cyl = dat[i + 1] as usize;
             let raw_head = dat[i + 2];

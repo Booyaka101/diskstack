@@ -841,3 +841,181 @@ fn voting_methods_unstable_and_gcr_narrow_checksum_guards() {
     let c64_res = stack::resolve((0, 0, 1), 256, &c64_refs, true, true);
     assert_eq!(c64_res.status, UNRESOLVED);
 }
+
+#[test]
+fn review_hardening_and_container_edge_cases() {
+    use diskstack::containers::hfe::HfeImage;
+    use diskstack::containers::imd::ImdImage;
+    use diskstack::containers::kryoflux::{KryoFluxImage, DEF_SCK};
+    use diskstack::flux::MasterTrack;
+    use diskstack::soft_flux::SectorFlux;
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    // 1. Pll::parse rejects non-finite or negative lowpass and out-of-range period/phase.
+    for bad in [
+        "lowpass=nan",
+        "lowpass=inf",
+        "lowpass=-1",
+        "period=-1",
+        "period=101",
+        "phase=-1",
+        "phase=101",
+    ] {
+        assert!(
+            Pll::parse(bad).is_err(),
+            "expected Pll::parse({bad}) to err"
+        );
+    }
+    assert!(Pll::parse("period=0:phase=0:lowpass=0").is_ok());
+
+    // 2. Degenerate flux inputs do not panic, hang, or OOM.
+    let zero_freq = Flux::new(vec![100.0], vec![10.0, 20.0], 0.0, true);
+    assert!(PllTrack::new(2e-6, &zero_freq, None, None, None)
+        .bits
+        .is_empty());
+    let huge_flux = Flux::new(
+        vec![1e12],
+        vec![f64::NAN, -5.0, 1e12, f64::INFINITY],
+        40e6,
+        true,
+    );
+    let bounded = PllTrack::new(2e-6, &huge_flux, None, None, None);
+    assert!(bounded.bits.len() <= 2_000_000);
+    let empty_mt = MasterTrack::new(BitVec::new(), 0.2);
+    assert!(empty_mt.flux(Some(1)).list.is_empty());
+
+    // 3. Malformed SCP and HFE headers are rejected cleanly.
+    assert!(ScpImage::from_bytes(b"SCP").is_err());
+    assert!(HfeImage::from_bytes(b"HXCPICFE").is_err());
+    let mut bad_hfe = vec![0u8; 512];
+    bad_hfe[0..8].copy_from_slice(b"HXCHFEV3");
+    bad_hfe[9] = 1; // n_cyl
+    bad_hfe[10] = 1; // n_side
+    bad_hfe[12..14].copy_from_slice(&250u16.to_le_bytes()); // bitrate
+    bad_hfe[18..20].copy_from_slice(&10u16.to_le_bytes()); // tlut_off past EOF
+    assert!(HfeImage::from_bytes(&bad_hfe).is_err());
+
+    // 4. IMD trailing empty track (nsec == 0) plus compressed/DDAM/error records.
+    let mut imd = Vec::new();
+    imd.extend_from_slice(b"IMD 1.18: test\x1a");
+    // Track 0, head 0: 3 sectors of 128 bytes (secsize=0):
+    // s1: compressed good (type 2, byte 0xaa)
+    // s2: normal data error (type 5, 128 bytes of 0xbb)
+    // s3: compressed deleted data error (type 8, byte 0xcc)
+    imd.extend_from_slice(&[5, 0, 0, 3, 0]);
+    imd.extend_from_slice(&[1, 2, 3]); // sector map
+    imd.push(2);
+    imd.push(0xaa);
+    imd.push(5);
+    imd.extend_from_slice(&[0xbb; 128]);
+    imd.push(8);
+    imd.push(0xcc);
+    // Trailing empty track (cyl 1, head 0, nsec 0) at exact EOF.
+    imd.extend_from_slice(&[5, 1, 0, 0, 0]);
+    let parsed_imd = ImdImage::from_bytes(&imd).unwrap();
+    assert_eq!(parsed_imd.tracks.len(), 2);
+    let t0 = &parsed_imd.tracks[&(0, 0)];
+    assert_eq!(t0.sectors.len(), 3);
+    assert_eq!(t0.sectors[0].data, vec![0xaa; 128]);
+    assert!(t0.sectors[0].dam_crc_ok);
+    assert_eq!(t0.sectors[1].data, vec![0xbb; 128]);
+    assert!(!t0.sectors[1].dam_crc_ok);
+    assert_eq!(t0.sectors[2].data, vec![0xcc; 128]);
+    assert!(!t0.sectors[2].dam_crc_ok);
+    assert!(parsed_imd.tracks[&(1, 0)].sectors.is_empty());
+
+    // 5. KryoFlux ignores non-positive sck (falling back to DEF_SCK) and rejects truncated OOB.
+    let tmp = TempDir::new().unwrap();
+    let info_payload = b"sck=0, ick=1000\0";
+    let mut kf_buf = vec![0x0d, 0x04];
+    kf_buf.extend_from_slice(&(info_payload.len() as u16).to_le_bytes());
+    kf_buf.extend_from_slice(info_payload);
+    kf_buf.extend_from_slice(&[0x0d, 0x0d, 0x0d, 0x0d]);
+    let parsed_kf = KryoFluxImage::parse_track_bytes(&kf_buf).unwrap();
+    assert_eq!(parsed_kf.sample_freq, DEF_SCK);
+
+    let trunc_oob = [0x0d, 0x04, 0xff, 0x00, 0x41];
+    assert!(KryoFluxImage::parse_track_bytes(&trunc_oob).is_err());
+
+    // 6. Cache rejects corrupt SectorFlux with out-of-range bit_length.
+    let mut raw_body = Vec::new();
+    raw_body.extend_from_slice(&1u32.to_le_bytes()); // kind_len
+    raw_body.extend_from_slice(b"s");
+    raw_body.extend_from_slice(&1u32.to_le_bytes()); // revolutions
+    raw_body.extend_from_slice(&1u32.to_le_bytes()); // candidates
+    raw_body.extend_from_slice(&0u32.to_le_bytes()); // good
+    raw_body.extend_from_slice(&100u64.to_le_bytes()); // size
+    raw_body.extend_from_slice(&0u32.to_le_bytes()); // unexpected
+    raw_body.extend_from_slice(&1u32.to_le_bytes()); // n_cands
+    raw_body.extend_from_slice(&0u16.to_le_bytes()); // cyl
+    raw_body.push(0); // head
+    raw_body.extend_from_slice(&1u16.to_le_bytes()); // sec_id
+    raw_body.push(1); // flags: id_ok
+    raw_body.extend_from_slice(&0u16.to_le_bytes()); // rev
+    raw_body.push(0xfb); // mark
+    raw_body.push(7); // codec len
+    raw_body.extend_from_slice(b"ibm.mfm");
+    raw_body.extend_from_slice(&2u16.to_le_bytes()); // check len
+    raw_body.extend_from_slice(&[0, 0]);
+    raw_body.extend_from_slice(&4u32.to_le_bytes()); // data len
+    raw_body.extend_from_slice(&[0; 4]);
+    raw_body.push(1); // has_flux
+    raw_body.extend_from_slice(&0.0f64.to_le_bytes()); // anchor
+    raw_body.extend_from_slice(&2e-6f64.to_le_bytes()); // clock
+    raw_body.extend_from_slice(&0.2f64.to_le_bytes()); // time_per_rev
+    raw_body.extend_from_slice(&999_999u32.to_le_bytes()); // invalid bit_length > 200_000
+    raw_body.push(0); // has_sync
+    raw_body.extend_from_slice(&0u32.to_le_bytes()); // deltas len
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+    enc.write_all(&raw_body).unwrap();
+    let compressed = enc.finish().unwrap();
+    let mut dsc = Vec::new();
+    dsc.extend_from_slice(b"DSKSCACH");
+    dsc.push(3);
+    dsc.extend_from_slice(&compressed);
+    std::fs::write(tmp.path().join("bad_flux.dsc"), &dsc).unwrap();
+    assert!(cache::load(tmp.path(), "bad_flux", Path::new("a.scp")).is_none());
+
+    // 7. soft_stack_sector rejects mismatched weights length.
+    let sf = SectorFlux {
+        deltas: vec![4e-6, 4e-6],
+        anchor_offset: 0.0,
+        clock: 2e-6,
+        time_per_rev: 0.2,
+        bit_length: 64,
+        codec: IBM_MFM.to_string(),
+        mark: ibm::MARK_DAM,
+        id_crc_ok: true,
+    };
+    assert!(soft_stack_sector(&[&sf, &sf], 512, None, MAX_ERASURE_BITS, Some(&[1.0])).is_none());
+
+    // 8. Relative -o merged.img places diskstack-report.json cleanly in cwd.
+    let rel_dir = tmp.path().join("rel");
+    std::fs::create_dir_all(&rel_dir).unwrap();
+    let ra = write_img(&rel_dir.join("a.img"), &HashSet::new(), SECTORS_360);
+    let rb = write_img(&rel_dir.join("b.img"), &HashSet::new(), SECTORS_360);
+    let r_rel = bin()
+        .current_dir(&rel_dir)
+        .args([
+            ra.file_name().unwrap().to_str().unwrap(),
+            rb.file_name().unwrap().to_str().unwrap(),
+            "-o",
+            "merged.img",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(r_rel.status.code(), Some(0));
+    assert!(rel_dir.join("merged.img").is_file());
+    assert!(rel_dir.join("diskstack-report.json").is_file());
+
+    // 9. Report table handles extra row cells without panicking.
+    let tbl = report::render_table(
+        &["a", "b"],
+        &[vec!["1".into(), "2".into(), "ignored".into()]],
+        "lr",
+    );
+    assert!(tbl.contains("1"));
+    assert!(!tbl.contains("ignored"));
+}

@@ -26,9 +26,7 @@ pub const MAX_JOBS: usize = 8;
 pub type SectorKey = (usize, usize, usize);
 
 pub fn default_jobs() -> usize {
-    let cpus = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
+    let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     cpus.clamp(1, MAX_JOBS)
 }
 
@@ -165,7 +163,11 @@ fn ibm_flux_candidates(
                 .push((idam.c as usize, idam.h as usize, idam.r as usize));
             continue;
         }
-        let check = ibm::decode(&raw.bits.slice_to_bytes(dam.end - 32, 32));
+        let check = dam
+            .end
+            .checked_sub(32)
+            .map(|start| ibm::decode(&raw.bits.slice_to_bytes(start, 32)))
+            .unwrap_or_default();
         let data_ok = dam.crc == 0;
         let id_ok = idam.crc == 0;
         info.candidates += 1;

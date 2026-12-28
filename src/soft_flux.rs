@@ -504,50 +504,50 @@ fn pool_bitcell_llrs(
 }
 
 fn consensus_pulses(llrs: &[f64], mean_offsets: &[f64], codec: &str) -> Vec<f64> {
-    let n = llrs.len();
+    let total = llrs.len();
     let mut active: Vec<bool> = llrs.iter().map(|&v| v > 0.0).collect();
 
     if codec != IBM_FM {
-        let mut i = 0usize;
-        while i < n {
-            if !active[i] {
-                i += 1;
+        let mut run_start = 0usize;
+        while run_start < total {
+            if !active[run_start] {
+                run_start += 1;
                 continue;
             }
-            let mut j = i;
-            while j < n && active[j] {
-                j += 1;
+            let mut run_end = run_start;
+            while run_end < total && active[run_end] {
+                run_end += 1;
             }
-            if j - i > 1 {
-                let m = j - i;
-                let mut dp = vec![0.0f64; m + 1];
-                let mut take = vec![false; m];
-                for k in 0..m {
-                    let val = llrs[i + k];
-                    let with_k = val + if k >= 1 { dp[k - 1] } else { 0.0 };
-                    let without_k = dp[k];
-                    if with_k >= without_k {
-                        dp[k + 1] = with_k;
-                        take[k] = true;
+            if run_end - run_start > 1 {
+                let run_len = run_end - run_start;
+                let mut dp = vec![0.0f64; run_len + 1];
+                let mut take = vec![false; run_len];
+                for offset in 0..run_len {
+                    let val = llrs[run_start + offset];
+                    let with_cur = val + if offset >= 1 { dp[offset - 1] } else { 0.0 };
+                    let without_cur = dp[offset];
+                    if with_cur >= without_cur {
+                        dp[offset + 1] = with_cur;
+                        take[offset] = true;
                     } else {
-                        dp[k + 1] = without_k;
+                        dp[offset + 1] = without_cur;
                     }
                 }
-                for flag in &mut active[i..j] {
+                for flag in &mut active[run_start..run_end] {
                     *flag = false;
                 }
-                let mut k = (m as isize) - 1;
-                while k >= 0 {
-                    let ku = k as usize;
-                    if take[ku] {
-                        active[i + ku] = true;
-                        k -= 2;
+                let mut back = (run_len as isize) - 1;
+                while back >= 0 {
+                    let idx = back as usize;
+                    if take[idx] {
+                        active[run_start + idx] = true;
+                        back -= 2;
                     } else {
-                        k -= 1;
+                        back -= 1;
                     }
                 }
             }
-            i = j;
+            run_start = run_end;
         }
     }
 
@@ -841,6 +841,9 @@ pub fn soft_stack_sector(
     max_erasure_bits: usize,
     weights: Option<&[f64]>,
 ) -> Option<SoftFluxResult> {
+    if weights.is_some_and(|ws| ws.len() != observations.len()) {
+        return None;
+    }
     let first_valid = observations
         .iter()
         .find(|obs| obs.id_crc_ok && !obs.deltas.is_empty())?;
@@ -856,6 +859,9 @@ pub fn soft_stack_sector(
     let bit_length = first_valid.bit_length;
     let clock = first_valid.clock;
     let mark = first_valid.mark;
+    if bit_length == 0 || bit_length > 200_000 || !clock.is_finite() || clock <= 0.0 {
+        return None;
+    }
 
     let mut aligned_revs = Vec::new();
     let mut aligned_weights = Vec::new();
