@@ -128,12 +128,6 @@ struct DecodeOpts<'a> {
     cache_dir: Option<PathBuf>,
 }
 
-fn output_ext(path: &Path) -> String {
-    path.extension()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default()
-}
-
 fn normalize_path(path: &Path) -> PathBuf {
     if let Ok(canon) = std::fs::canonicalize(path) {
         return canon;
@@ -370,7 +364,7 @@ pub fn run(cli: Cli) -> Result<i32> {
         (name.clone(), "given with --format".to_string(), f)
     } else {
         let (mut name, mut det) = disk_format(&cli.inputs, plls[0].as_ref(), cache_dir.as_deref())?;
-        let out_ext = output_ext(&output);
+        let out_ext = formats::path_ext(&output);
         if name == "apple2.appledos.140" && out_ext == "po" && cli.inputs.iter().all(|p| is_flux(p))
         {
             name = "apple2.prodos.140".to_string();

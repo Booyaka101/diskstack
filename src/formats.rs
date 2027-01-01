@@ -902,12 +902,20 @@ pub fn check_readable(path: &Path) -> Result<&'static str> {
     Ok(kind)
 }
 
+pub(crate) fn path_ext(path: &Path) -> String {
+    path.extension()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
 pub fn check_writable(path: &Path) -> Result<()> {
-    let ext = path
-        .extension()
-        .map(|s| format!(".{}", s.to_string_lossy().to_ascii_lowercase()))
-        .unwrap_or_default();
-    if !WRITER_EXTS.contains(&ext.as_str()) {
+    let ext = path_ext(path);
+    let dotted = if ext.is_empty() {
+        String::new()
+    } else {
+        format!(".{ext}")
+    };
+    if !WRITER_EXTS.contains(&dotted.as_str()) {
         return Err(DiskStackError::new(format!(
             "{}: cannot write that format. diskstack writes {}",
             path.display(),
@@ -926,10 +934,7 @@ pub fn check_writable(path: &Path) -> Result<()> {
 }
 
 pub fn check_output_format(path: &Path, fmt: &DiskFormat) -> Result<()> {
-    let kind = path
-        .extension()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
+    let kind = path_ext(path);
     if is_gcr_kind(&kind) {
         validate_gcr_extension(path, &kind, fmt)?;
     } else if fmt.is_gcr() && (kind == "adf" || kind == "imd") {
@@ -945,10 +950,7 @@ pub fn check_d64_errors(path: &Path, d64_errors: bool) -> Result<()> {
     if !d64_errors {
         return Ok(());
     }
-    let kind = path
-        .extension()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
+    let kind = path_ext(path);
     if kind != "d64" && kind != "d71" {
         return Err(DiskStackError::new(format!(
             "{}: --d64-errors is only supported for .d64 and .d71 outputs.",
@@ -1028,10 +1030,7 @@ pub fn write_image(
 ) -> Result<()> {
     check_writable(path)?;
     check_d64_errors(path, d64_errors)?;
-    let kind = path
-        .extension()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
+    let kind = path_ext(path);
     if is_gcr_kind(&kind) || fmt.is_gcr() {
         return write_gcr_image(path, fmt, data, bad, missing, d64_errors);
     }

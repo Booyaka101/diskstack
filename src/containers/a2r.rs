@@ -98,7 +98,9 @@ fn finalize_tracks(raw_caps: HashMap<(usize, usize), Vec<Flux>>) -> HashMap<(usi
         }
         for mut cap in iter {
             trim_past_index(&mut cap);
-            combined.append(&cap);
+            if !cap.list.is_empty() {
+                combined.append(&cap);
+            }
         }
         to_track.insert(key, combined);
     }
@@ -164,7 +166,7 @@ fn parse_strm(
             continue;
         }
         let index_list = if loop_ticks > 0.0 && loop_ticks <= total_ticks * 10.0 {
-            let revs = (total_ticks / loop_ticks).floor().max(1.0) as usize;
+            let revs = (total_ticks / loop_ticks + 0.01).floor().max(1.0) as usize;
             vec![loop_ticks; revs]
         } else {
             vec![total_ticks]
