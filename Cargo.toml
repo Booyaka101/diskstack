@@ -1,6 +1,6 @@
 [package]
 name = "diskstack"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Merge several dumps of one floppy disk into the best possible image, and say what is still missing"
