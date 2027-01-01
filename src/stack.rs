@@ -94,14 +94,25 @@ impl StackResult {
         out
     }
 
-    pub fn bad_sectors(&self) -> HashMap<(usize, usize), Vec<usize>> {
+    fn sectors_where(
+        &self,
+        pred: impl Fn(&Resolution) -> bool,
+    ) -> HashMap<(usize, usize), Vec<usize>> {
         let mut out: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
         for res in &self.resolutions {
-            if !res.resolved() {
+            if pred(res) {
                 out.entry((res.cyl, res.head)).or_default().push(res.sec_id);
             }
         }
         out
+    }
+
+    pub fn bad_sectors(&self) -> HashMap<(usize, usize), Vec<usize>> {
+        self.sectors_where(|r| !r.resolved())
+    }
+
+    pub fn missing_sectors(&self) -> HashMap<(usize, usize), Vec<usize>> {
+        self.sectors_where(|r| r.status == MISSING)
     }
 }
 

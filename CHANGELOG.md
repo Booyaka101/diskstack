@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.1.0 - 2027-01-01
+
+- Added a zero-dependency native Rust Applesauce `.a2r` flux container reader
+  (`src/containers/a2r.rs`) supporting `A2R2` (`INFO` + `STRM` at 125 ns /
+  8 MHz) and `A2R3` (`INFO` + `RWCP` with 16-byte header, picosecond resolution
+  defaulting to 62,500 ps / 16 MHz, `0x43` `'C'` capture blocks, and `0x58`
+  `'X'` end marker).
+- Handled `0xFF` flux tick overflow runs, skipped unknown chunks and
+  non-timing captures, ignored fractional quarter-tracks on drive type 1,
+  trimmed pre-index lead-in from `index_signals`, and appended repeated
+  captures of the same `(cyl, head)` as additional revolutions across Apple II,
+  Commodore, IBM, and Amiga formats.
+- Added `--d64-errors` to append standard VICE 1541/1571 error-byte tables
+  (683 bytes for 35-track `.d64`, 768 bytes for 40-track `.d64`, and 1,366
+  bytes for `.d71`: `0x01` clean or recovered, `0x05` unresolved, `0x02`
+  missing), rejecting non-`.d64`/`.d71` outputs upfront before decoding.
+- Repaired the `bad_flux` cache regression test in `tests/integration.rs` to
+  use the real `DSKC` v3 header format (plus a valid `bit_length = 64` twin)
+  so the `MAX_FLUX_BIT_LENGTH` guard in `src/cache.rs` is exercised.
+- Extracted `formats::path_ext` and `StackResult::sectors_where` to share
+  extension parsing and sector filtering logic.
+
 ## 2.0.0 - 2026-12-28
 
 - Ported diskstack from Python to a standalone Rust binary (`edition = "2021"`,

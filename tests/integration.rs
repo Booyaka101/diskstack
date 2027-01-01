@@ -79,6 +79,7 @@ fn cli_help_version_list_formats_and_errors() {
         "--keep-filler",
         "--fill-unresolved",
         "--no-vote",
+        "--d64-errors",
         "-j",
         "--jobs",
         "--cache",
@@ -494,7 +495,7 @@ fn ibm_3_capture_scp_vote_hfe_kryoflux_imd_and_cache() {
             sec_map.insert((cyl, head), m);
         }
     }
-    formats::write_image(&imd_path, &fmt, &sec_map, &bad_map).unwrap();
+    formats::write_image(&imd_path, &fmt, &sec_map, &bad_map, &HashMap::new(), false).unwrap();
     let (imd_cands, imd_info) = candidates::load(&imd_path, &fmt, None, None, true, 1).unwrap();
     assert_eq!(imd_info.kind, "imd");
     assert_eq!(imd_info.candidates, 720);
@@ -939,44 +940,54 @@ fn review_hardening_and_container_edge_cases() {
     let trunc_oob = [0x0d, 0x04, 0xff, 0x00, 0x41];
     assert!(KryoFluxImage::parse_track_bytes(&trunc_oob).is_err());
 
-    // 6. Cache rejects corrupt SectorFlux with out-of-range bit_length.
-    let mut raw_body = Vec::new();
-    raw_body.extend_from_slice(&1u32.to_le_bytes()); // kind_len
-    raw_body.extend_from_slice(b"s");
-    raw_body.extend_from_slice(&1u32.to_le_bytes()); // revolutions
-    raw_body.extend_from_slice(&1u32.to_le_bytes()); // candidates
-    raw_body.extend_from_slice(&0u32.to_le_bytes()); // good
-    raw_body.extend_from_slice(&100u64.to_le_bytes()); // size
-    raw_body.extend_from_slice(&0u32.to_le_bytes()); // unexpected
-    raw_body.extend_from_slice(&1u32.to_le_bytes()); // n_cands
-    raw_body.extend_from_slice(&0u16.to_le_bytes()); // cyl
-    raw_body.push(0); // head
-    raw_body.extend_from_slice(&1u16.to_le_bytes()); // sec_id
-    raw_body.push(1); // flags: id_ok
-    raw_body.extend_from_slice(&0u16.to_le_bytes()); // rev
-    raw_body.push(0xfb); // mark
-    raw_body.push(7); // codec len
-    raw_body.extend_from_slice(b"ibm.mfm");
-    raw_body.extend_from_slice(&2u16.to_le_bytes()); // check len
-    raw_body.extend_from_slice(&[0, 0]);
-    raw_body.extend_from_slice(&4u32.to_le_bytes()); // data len
-    raw_body.extend_from_slice(&[0; 4]);
-    raw_body.push(1); // has_flux
-    raw_body.extend_from_slice(&0.0f64.to_le_bytes()); // anchor
-    raw_body.extend_from_slice(&2e-6f64.to_le_bytes()); // clock
-    raw_body.extend_from_slice(&0.2f64.to_le_bytes()); // time_per_rev
-    raw_body.extend_from_slice(&999_999u32.to_le_bytes()); // invalid bit_length > 200_000
-    raw_body.push(0); // has_sync
-    raw_body.extend_from_slice(&0u32.to_le_bytes()); // deltas len
-    let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
-    enc.write_all(&raw_body).unwrap();
-    let compressed = enc.finish().unwrap();
-    let mut dsc = Vec::new();
-    dsc.extend_from_slice(b"DSKSCACH");
-    dsc.push(3);
-    dsc.extend_from_slice(&compressed);
-    std::fs::write(tmp.path().join("bad_flux.dsc"), &dsc).unwrap();
+    // 6. Cache rejects corrupt SectorFlux with out-of-range bit_length (and accepts valid twin).
+    let build_dsc = |bit_length: u32| -> Vec<u8> {
+        let meta = serde_json::json!({
+            "path": "a.scp",
+            "kind": "scp",
+            "revolutions": 1,
+            "candidates": 1,
+            "good": 0,
+            "unexpected": [],
+            "size": 100,
+            "codecs": ["ibm.mfm"],
+        });
+        let meta_bytes = serde_json::to_vec(&meta).unwrap();
+        let mut raw_body = Vec::new();
+        raw_body.extend_from_slice(&0u16.to_le_bytes()); // cyl
+        raw_body.push(0); // head
+        raw_body.extend_from_slice(&1u16.to_le_bytes()); // sec_id
+        raw_body.extend_from_slice(&0u16.to_le_bytes()); // rev
+        raw_body.push(1 | 4 | 8); // flags: id_crc_ok | has_flux | sf.id_crc_ok
+        raw_body.push(0); // codec_idx -> "ibm.mfm"
+        raw_body.push(0xfb); // mark
+        raw_body.extend_from_slice(&4u16.to_le_bytes()); // n_data
+        raw_body.extend_from_slice(&2u16.to_le_bytes()); // n_check
+        raw_body.extend_from_slice(&[0; 4]); // data
+        raw_body.extend_from_slice(&[0; 2]); // check
+        raw_body.extend_from_slice(&0.0f64.to_le_bytes()); // anchor_offset
+        raw_body.extend_from_slice(&bit_length.to_le_bytes());
+        raw_body.extend_from_slice(&2e-6f64.to_le_bytes()); // clock
+        raw_body.extend_from_slice(&0.2f64.to_le_bytes()); // time_per_rev
+        raw_body.extend_from_slice(&0u32.to_le_bytes()); // n_deltas
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(&raw_body).unwrap();
+        let compressed = enc.finish().unwrap();
+        let mut dsc = Vec::new();
+        dsc.extend_from_slice(cache::MAGIC);
+        dsc.extend_from_slice(&cache::FORMAT_VERSION.to_le_bytes());
+        dsc.extend_from_slice(&(meta_bytes.len() as u32).to_le_bytes());
+        dsc.extend_from_slice(&meta_bytes);
+        dsc.extend_from_slice(&compressed);
+        dsc
+    };
+    std::fs::write(tmp.path().join("bad_flux.dsc"), build_dsc(999_999)).unwrap();
     assert!(cache::load(tmp.path(), "bad_flux", Path::new("a.scp")).is_none());
+    std::fs::write(tmp.path().join("good_flux.dsc"), build_dsc(64)).unwrap();
+    let (good_cands, good_info) = cache::load(tmp.path(), "good_flux", Path::new("a.scp")).unwrap();
+    assert_eq!(good_info.kind, "scp");
+    assert_eq!(good_cands.len(), 1);
+    assert_eq!(good_cands[0].flux.as_ref().unwrap().bit_length, 64);
 
     // 7. soft_stack_sector rejects mismatched weights length.
     let sf = SectorFlux {
@@ -1018,4 +1029,389 @@ fn review_hardening_and_container_edge_cases() {
     );
     assert!(tbl.contains("1"));
     assert!(!tbl.contains("ignored"));
+}
+
+#[test]
+fn a2r_v2_v3_recovery_mixed_stacking_d64_errors_and_malformed() {
+    use diskstack::containers::a2r::{A2rImage, A2rWriter, A2R2_MAGIC, A2R3_MAGIC};
+
+    let tmp = TempDir::new().unwrap();
+
+    // 1. Malformed A2R rejection (truncated headers, chunks, missing terminators, bad marks).
+    let wrap_chunk = |id: &[u8; 4], body: &[u8]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + body.len());
+        out.extend_from_slice(id);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    };
+    let good_info = {
+        let mut b = vec![0u8; 36];
+        b[0] = 1;
+        b[33] = 1;
+        b
+    };
+    let malformed: Vec<Vec<u8>> = vec![
+        b"A2R2".to_vec(),                                           // truncated header
+        b"A2R1\xff\x0a\x0d\x0a".to_vec(),                           // bad version magic
+        [&A2R2_MAGIC[..], b"INF"].concat(),                         // truncated chunk header
+        [&A2R2_MAGIC[..], b"INFO\x40\x00\x00\x00"].concat(),        // chunk size past EOF
+        [&A2R2_MAGIC[..], &wrap_chunk(b"INFO", &[1; 10])].concat(), // truncated INFO
+        [
+            &A2R2_MAGIC[..],
+            &wrap_chunk(b"INFO", &good_info),
+            &wrap_chunk(b"STRM", &[]), // missing 0xFF terminator
+        ]
+        .concat(),
+        [
+            &A2R2_MAGIC[..],
+            &wrap_chunk(b"INFO", &good_info),
+            &wrap_chunk(b"STRM", &[0, 1, 5, 0]), // truncated STRM record header
+        ]
+        .concat(),
+        [
+            &A2R2_MAGIC[..],
+            &wrap_chunk(b"INFO", &good_info),
+            &wrap_chunk(b"STRM", &[0, 1, 9, 0, 0, 0, 1, 0, 0, 0, 1, 2, 0xff]), // truncated STRM data
+        ]
+        .concat(),
+        [
+            &A2R3_MAGIC[..],
+            &wrap_chunk(b"INFO", &good_info),
+            &wrap_chunk(b"RWCP", &[1, 0, 0]), // truncated 16-byte RWCP header
+        ]
+        .concat(),
+        [
+            &A2R3_MAGIC[..],
+            &wrap_chunk(b"INFO", &good_info),
+            &wrap_chunk(b"RWCP", &[0u8; 16]), // missing 0x58 end marker
+        ]
+        .concat(),
+        [
+            &A2R3_MAGIC[..],
+            &wrap_chunk(b"INFO", &good_info),
+            &wrap_chunk(b"RWCP", &[&[0u8; 16][..], b"Z"].concat()), // unexpected mark
+        ]
+        .concat(),
+        [
+            &A2R3_MAGIC[..],
+            &wrap_chunk(b"INFO", &good_info),
+            &wrap_chunk(
+                b"RWCP",
+                &[
+                    &[0u8; 16][..],
+                    &[
+                        0x43, 1, 0, 0, 2, 10, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 4, 0x58,
+                    ],
+                ]
+                .concat(), // non-monotonic index_signals
+            ),
+        ]
+        .concat(),
+    ];
+    for (i, buf) in malformed.iter().enumerate() {
+        assert!(
+            A2rImage::from_bytes(buf).is_err(),
+            "expected malformed A2R case {i} to fail"
+        );
+    }
+
+    // 2. A2R3 RWCP unit checks: default 62,500 ps (16 MHz) when 0, 0xFF overflow run,
+    //    lead-in trimming, unknown chunk skip, fractional quarter-track & bits capture skip,
+    //    repeated captures merged as extra revolutions, and DS disk_type = 3 mapping.
+    let mut unit_w = A2rWriter::new(1).with_resolution_ps(0);
+    unit_w.add_unknown_chunk(*b"META", b"note\tunit-test\n".to_vec());
+    // Lead-in pulse 200 ticks, rev0 = 1000 ticks (with 0xFF + 0xFF + 0x0A = 520 tick overflow).
+    unit_w.emit_raw_v3(
+        0,
+        1,
+        vec![200, 1200],
+        vec![200, 0xff, 0xff, 10, 200, 200, 80],
+    );
+    unit_w.emit_raw_v3(0, 1, vec![0, 500], vec![250, 250]); // repeated capture on cyl 0, head 0
+    unit_w.emit_raw_v3(2, 1, vec![0, 500], vec![250, 250]); // fractional quarter-track ignored
+    unit_w.emit_raw_v3(4, 2, vec![0, 500], vec![0xaa, 0x55]); // bits capture ignored
+    let unit_img = A2rImage::from_bytes(&unit_w.to_v3_bytes()).unwrap();
+    assert_eq!(unit_img.version, 3);
+    assert_eq!(unit_img.disk_type, 1);
+    assert!(unit_img.get_track(1, 0).unwrap().is_none());
+    let f0 = unit_img.get_track(0, 0).unwrap().unwrap();
+    assert_eq!(f0.sample_freq, 16_000_000.0);
+    assert_eq!(f0.index_list.len(), 2);
+    assert_eq!(f0.index_list[0], 1000.0);
+    assert_eq!(f0.index_list[1], 500.0);
+    assert_eq!(f0.list[0], 520.0);
+
+    let mut ds_w = A2rWriter::new(3);
+    ds_w.emit_raw_v3(5, 1, vec![0, 400], vec![200, 200]); // cyl 2, head 1
+    let ds_img = A2rImage::from_bytes(&ds_w.to_v3_bytes()).unwrap();
+    assert!(ds_img.get_track(2, 0).unwrap().is_none());
+    assert!(ds_img.get_track(2, 1).unwrap().is_some());
+
+    // 3. Synthetic Apple II A2R2 + A2R3 multi-dump recovery via CLI -> byte-identical .do & .po.
+    let dos_order: [usize; 16] = [0, 13, 11, 9, 7, 5, 3, 1, 14, 12, 10, 8, 6, 4, 2, 15];
+    let prodos_order: [usize; 16] = [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15];
+    let a2_sec = |cyl: usize, sec: usize| -> Vec<u8> {
+        (0..gcr::SECTOR_SIZE)
+            .map(|i| ((cyl * 31 + sec * 17 + i * 3 + 5) & 0xff) as u8)
+            .collect()
+    };
+    let mut want_do = Vec::with_capacity(formats::APPLE2_140_SIZE);
+    let mut want_po = Vec::with_capacity(formats::APPLE2_140_SIZE);
+    for cyl in 0..35 {
+        for &s in &dos_order {
+            want_do.extend_from_slice(&a2_sec(cyl, s));
+        }
+        for &s in &prodos_order {
+            want_po.extend_from_slice(&a2_sec(cyl, s));
+        }
+    }
+
+    let mut a2r_pass1 = A2rWriter::new(1); // A2R2
+    let mut a2r_pass2 = A2rWriter::new(1).with_resolution_ps(0); // A2R3 defaulting to 62,500 ps
+    a2r_pass1.add_unknown_chunk(*b"META", b"pass\t1\n".to_vec());
+    a2r_pass1.emit_raw_v2(2, 1, vec![100, 100], 200); // fractional quarter-track ignored
+    a2r_pass1.emit_raw_v2(4, 2, vec![0xaa; 8], 200); // bits capture ignored
+    a2r_pass2.add_unknown_chunk(*b"META", b"pass\t2\n".to_vec());
+
+    let mut a2_rng = 0x1234_5678u64;
+    for cyl in 0..35 {
+        let secs_owned: Vec<Vec<u8>> = (0..16).map(|s| a2_sec(cyl, s)).collect();
+        let secs_ref: Vec<Option<&[u8]>> = secs_owned.iter().map(|v| Some(v.as_slice())).collect();
+        let base_mt = gcr::encode_apple2_master_track(cyl, &secs_ref, 3.92e-6, 254);
+
+        // Pass 1 (A2R2): corrupt sector 3 on cyl 10 with phase offset + 1.005 RPM drift.
+        let mut mt1 = base_mt.clone();
+        if cyl == 10 {
+            let syncs = mt1.bits.search(&gcr::apple2_data_sync());
+            flip_bits(&mut mt1.bits, syncs[3] + 40 * 8, 8, &mut a2_rng);
+        }
+        mt1.bits = mt1.bits.rotate_left((cyl * 137) % mt1.bits.len());
+        mt1.time_per_rev = gcr::APPLE2_TIME_PER_REV * 1.005;
+        a2r_pass1.emit_track(cyl, 0, &mt1.flux(Some(2))).unwrap();
+
+        // Pass 2 (A2R3): corrupt sector 12 on cyl 22 with opposite phase + 0.995 RPM drift.
+        let mut mt2 = base_mt;
+        if cyl == 22 {
+            let syncs = mt2.bits.search(&gcr::apple2_data_sync());
+            flip_bits(&mut mt2.bits, syncs[12] + 50 * 8, 8, &mut a2_rng);
+        }
+        mt2.bits = mt2.bits.rotate_left((cyl * 251 + 99) % mt2.bits.len());
+        mt2.time_per_rev = gcr::APPLE2_TIME_PER_REV * 0.995;
+        a2r_pass2.emit_track(cyl, 0, &mt2.flux(Some(2))).unwrap();
+    }
+
+    let p1 = tmp.path().join("pass1.a2r");
+    let p2 = tmp.path().join("pass2.a2r");
+    std::fs::write(&p1, a2r_pass1.to_v2_bytes()).unwrap();
+    std::fs::write(&p2, a2r_pass2.to_v3_bytes()).unwrap();
+
+    let out_do = tmp.path().join("recovered.do");
+    let r_do = bin()
+        .args([
+            p1.to_str().unwrap(),
+            p2.to_str().unwrap(),
+            "-o",
+            out_do.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        r_do.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&r_do.stderr)
+    );
+    let do_bytes = std::fs::read(&out_do).unwrap();
+    assert_eq!(do_bytes.len(), formats::APPLE2_140_SIZE);
+    assert_eq!(do_bytes, want_do);
+    assert!(String::from_utf8_lossy(&r_do.stdout).contains("apple2.appledos.140"));
+
+    // Auto-select ProDOS order when all inputs are flux (.a2r) and output is .po.
+    let out_po = tmp.path().join("recovered.po");
+    let r_po = bin()
+        .args([
+            p1.to_str().unwrap(),
+            p2.to_str().unwrap(),
+            "-o",
+            out_po.to_str().unwrap(),
+            "--no-report",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(r_po.status.code(), Some(0));
+    assert_eq!(std::fs::read(&out_po).unwrap(), want_po);
+    assert!(String::from_utf8_lossy(&r_po.stdout).contains("apple2.prodos.140"));
+
+    // --d64-errors rejected on non-.d64/.d71 outputs (.img, .do, .adf).
+    for bad_out in ["bad.img", "bad.do", "bad.adf"] {
+        let r_bad = bin()
+            .args([
+                p1.to_str().unwrap(),
+                p2.to_str().unwrap(),
+                "-o",
+                tmp.path().join(bad_out).to_str().unwrap(),
+                "--d64-errors",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(r_bad.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&r_bad.stderr).contains("--d64-errors"));
+    }
+
+    // 4. Mixed .a2r + .scp Commodore 1541 stacking + --d64-errors 683-byte tail round-trip.
+    let c64_fmt = formats::get_format("commodore.1541").unwrap();
+    let c64_sec = |cyl: usize, sec: usize| -> Vec<u8> {
+        (0..gcr::SECTOR_SIZE)
+            .map(|i| ((cyl * 29 + sec * 13 + i + 11) & 0xff) as u8)
+            .collect()
+    };
+    let mut c64_a2r_ok = A2rWriter::new(1);
+    let mut c64_a2r_bad = A2rWriter::new(1);
+    let mut c64_scp_bad = ScpWriter::new();
+    let mut want_d64 = Vec::with_capacity(formats::D64_35_SIZE);
+    let mut bad_sec_idx = 0usize;
+    let mut running_idx = 0usize;
+    let mut c64_rng = 0xfeed_faceu64;
+
+    for cyl in 0..35 {
+        let TrackDef::C64Gcr { secs, clock } = c64_fmt.track_def(cyl, 0).unwrap() else {
+            unreachable!()
+        };
+        if cyl == 18 {
+            bad_sec_idx = running_idx + 3;
+        }
+        running_idx += secs;
+
+        let secs_owned: Vec<Vec<u8>> = (0..secs).map(|s| c64_sec(cyl, s)).collect();
+        for s in &secs_owned {
+            want_d64.extend_from_slice(s);
+        }
+        let secs_ref: Vec<Option<&[u8]>> = secs_owned.iter().map(|v| Some(v.as_slice())).collect();
+        let base_mt = gcr::encode_c64_master_track(cyl, 0, &secs_ref, clock, 0x4241);
+
+        let mut mt_ok = base_mt.clone();
+        mt_ok.bits = mt_ok.bits.rotate_left((cyl * 173) % mt_ok.bits.len());
+        c64_a2r_ok.emit_track(cyl, 0, &mt_ok.flux(Some(1))).unwrap();
+
+        let mut mt_bad1 = base_mt.clone();
+        let mut mt_bad2 = base_mt;
+        if cyl == 18 {
+            let syncs = mt_bad1.bits.search(&gcr::c64_data_sync());
+            flip_bits(&mut mt_bad1.bits, syncs[3] + 24 * 8, 8, &mut c64_rng);
+            let syncs2 = mt_bad2.bits.search(&gcr::c64_data_sync());
+            flip_bits(&mut mt_bad2.bits, syncs2[3] + 80 * 8, 8, &mut c64_rng);
+        }
+        c64_a2r_bad
+            .emit_track(cyl, 0, &mt_bad1.flux(Some(1)))
+            .unwrap();
+        c64_scp_bad
+            .emit_track(cyl, 0, &mt_bad2.flux(Some(1)))
+            .unwrap();
+    }
+
+    let c64_ok_path = tmp.path().join("c64_ok.a2r");
+    let c64_bad_a2r_path = tmp.path().join("c64_bad.a2r");
+    let c64_bad_scp_path = tmp.path().join("c64_bad.scp");
+    std::fs::write(&c64_ok_path, c64_a2r_ok.to_v3_bytes()).unwrap();
+    std::fs::write(&c64_bad_a2r_path, c64_a2r_bad.to_v2_bytes()).unwrap();
+    std::fs::write(&c64_bad_scp_path, c64_scp_bad.to_bytes()).unwrap();
+
+    // Mixed .a2r + .scp clean recovery -> exact 174,848-byte .d64, exit 0.
+    let d64_clean = tmp.path().join("clean.d64");
+    let r_c64_clean = bin()
+        .args([
+            c64_ok_path.to_str().unwrap(),
+            c64_bad_scp_path.to_str().unwrap(),
+            "-o",
+            d64_clean.to_str().unwrap(),
+            "--no-report",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(r_c64_clean.status.code(), Some(0));
+    assert_eq!(std::fs::read(&d64_clean).unwrap(), want_d64);
+
+    // Mixed .a2r + .scp with 1 unresolved sector and --d64-errors -> 175,531 bytes, exit 2.
+    let d64_err = tmp.path().join("out_err.d64");
+    let r_c64_err = bin()
+        .args([
+            c64_bad_a2r_path.to_str().unwrap(),
+            c64_bad_scp_path.to_str().unwrap(),
+            "-o",
+            d64_err.to_str().unwrap(),
+            "--d64-errors",
+            "--no-report",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(r_c64_err.status.code(), Some(2));
+    let d64_err_bytes = std::fs::read(&d64_err).unwrap();
+    assert_eq!(d64_err_bytes.len(), formats::D64_35_ERR_SIZE);
+    let tail = &d64_err_bytes[formats::D64_35_SIZE..];
+    assert_eq!(tail.len(), 683);
+    for (idx, &code) in tail.iter().enumerate() {
+        let want = if idx == bad_sec_idx { 0x05 } else { 0x01 };
+        assert_eq!(code, want, "unexpected error byte at index {idx}");
+    }
+
+    // Re-ingest emitted .d64 with error tail back into diskstack.
+    let (re_cands, re_info) = candidates::load(&d64_err, &c64_fmt, None, None, true, 1).unwrap();
+    assert_eq!(re_info.candidates, 683);
+    assert_eq!(re_info.good, 682);
+    let bad_c = re_cands
+        .iter()
+        .find(|c| (c.cyl, c.head, c.sec_id) == (18, 0, 3))
+        .unwrap();
+    assert!(!bad_c.data_crc_ok);
+
+    // 5. Verify 40-track .d64 (768 error bytes) and .d71 (1366 error bytes) tail sizes and codes.
+    let mut map40: HashMap<(usize, usize), HashMap<usize, Vec<u8>>> = HashMap::new();
+    for cyl in 0..40 {
+        let TrackDef::C64Gcr { secs, .. } = c64_fmt.track_def(cyl, 0).unwrap() else {
+            unreachable!()
+        };
+        let mut m = HashMap::new();
+        for s in 0..secs {
+            if (cyl, s) != (39, 1) {
+                m.insert(s, vec![0x11; gcr::SECTOR_SIZE]);
+            }
+        }
+        map40.insert((cyl, 0), m);
+    }
+    let bad40 = HashMap::from([((0, 0), vec![2usize]), ((39, 0), vec![1usize])]);
+    let miss40 = HashMap::from([((39, 0), vec![1usize])]);
+    let p40 = tmp.path().join("t40.d64");
+    formats::write_image(&p40, &c64_fmt, &map40, &bad40, &miss40, true).unwrap();
+    let b40 = std::fs::read(&p40).unwrap();
+    assert_eq!(b40.len(), formats::D64_40_ERR_SIZE);
+    let t40 = &b40[formats::D64_40_SIZE..];
+    assert_eq!(t40[0], 0x01);
+    assert_eq!(t40[2], 0x05);
+    assert_eq!(t40[768 - 16], 0x02); // cyl 39 (17 secs) starts at 751; sec 1 is 752
+
+    let d71_fmt = formats::get_format("commodore.1571").unwrap();
+    let mut map71: HashMap<(usize, usize), HashMap<usize, Vec<u8>>> = HashMap::new();
+    for (cyl, head) in d71_fmt.gcr_track_order() {
+        let TrackDef::C64Gcr { secs, .. } = d71_fmt.track_def(cyl, head).unwrap() else {
+            unreachable!()
+        };
+        let mut m = HashMap::new();
+        for s in 0..secs {
+            if (cyl, head, s) != (0, 1, 0) {
+                m.insert(s, vec![0x22; gcr::SECTOR_SIZE]);
+            }
+        }
+        map71.insert((cyl, head), m);
+    }
+    let bad71 = HashMap::from([((0, 0), vec![5usize]), ((0, 1), vec![0usize])]);
+    let miss71 = HashMap::from([((0, 1), vec![0usize])]);
+    let p71 = tmp.path().join("t71.d71");
+    formats::write_image(&p71, &d71_fmt, &map71, &bad71, &miss71, true).unwrap();
+    let b71 = std::fs::read(&p71).unwrap();
+    assert_eq!(b71.len(), formats::D71_ERR_SIZE);
+    let t71 = &b71[formats::D71_SIZE..];
+    assert_eq!(t71[0], 0x01);
+    assert_eq!(t71[5], 0x05);
+    assert_eq!(t71[683], 0x02); // head 1 starts immediately after head 0's 683 sectors
 }

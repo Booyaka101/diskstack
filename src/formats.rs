@@ -10,6 +10,7 @@ use crate::codecs::gcr::{
     C64_TIME_PER_REV, SECTOR_SIZE as GCR_SECTOR_SIZE,
 };
 use crate::codecs::ibm::{scan_ibm_track, IbmMode, IbmTrackSpec};
+use crate::containers::a2r::A2rImage;
 use crate::containers::hfe::HfeImage;
 use crate::containers::imd::{write_imd, ImdImage};
 use crate::containers::kryoflux::KryoFluxImage;
@@ -31,8 +32,8 @@ pub const D71_ERR_SIZE: usize = 349_696 + 1366;
 pub const APPLE2_140_SIZE: usize = 143_360;
 
 pub const READER_EXTS: &[&str] = &[
-    ".adf", ".d64", ".d71", ".do", ".dsk", ".hfe", ".ima", ".imd", ".img", ".po", ".raw", ".scp",
-    ".st",
+    ".a2r", ".adf", ".d64", ".d71", ".do", ".dsk", ".hfe", ".ima", ".imd", ".img", ".po", ".raw",
+    ".scp", ".st",
 ];
 pub const WRITER_EXTS: &[&str] = &[
     ".adf", ".d64", ".d71", ".do", ".dsk", ".ima", ".imd", ".img", ".po", ".st",
@@ -419,6 +420,7 @@ pub fn match_geometry(geom: &Geometry) -> Option<&'static str> {
 pub fn kind_of(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
     match ext.as_str() {
+        "a2r" => Some("a2r"),
         "scp" => Some("scp"),
         "img" | "ima" | "st" => Some("img"),
         "adf" => Some("adf"),
@@ -435,7 +437,7 @@ pub fn kind_of(path: &Path) -> Option<&'static str> {
 }
 
 pub fn is_flux_kind(kind: &str) -> bool {
-    matches!(kind, "scp" | "kryoflux" | "hfe")
+    matches!(kind, "a2r" | "scp" | "kryoflux" | "hfe")
 }
 
 pub fn is_flat_kind(kind: &str) -> bool {
@@ -675,6 +677,7 @@ fn probe_gcr_flux(
 pub fn open_flux_reader(path: &Path) -> Result<(Box<dyn FluxReader>, &'static str)> {
     let kind = check_readable(path)?;
     match kind {
+        "a2r" => Ok((Box::new(A2rImage::from_file(path)?), "a2r")),
         "scp" => Ok((Box::new(ScpImage::from_file(path)?), "scp")),
         "kryoflux" => Ok((Box::new(KryoFluxImage::from_file(path)?), "kryoflux")),
         "hfe" => Ok((Box::new(HfeImage::from_file(path)?), "hfe")),
@@ -899,12 +902,20 @@ pub fn check_readable(path: &Path) -> Result<&'static str> {
     Ok(kind)
 }
 
+pub(crate) fn path_ext(path: &Path) -> String {
+    path.extension()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
 pub fn check_writable(path: &Path) -> Result<()> {
-    let ext = path
-        .extension()
-        .map(|s| format!(".{}", s.to_string_lossy().to_ascii_lowercase()))
-        .unwrap_or_default();
-    if !WRITER_EXTS.contains(&ext.as_str()) {
+    let ext = path_ext(path);
+    let dotted = if ext.is_empty() {
+        String::new()
+    } else {
+        format!(".{ext}")
+    };
+    if !WRITER_EXTS.contains(&dotted.as_str()) {
         return Err(DiskStackError::new(format!(
             "{}: cannot write that format. diskstack writes {}",
             path.display(),
@@ -923,10 +934,7 @@ pub fn check_writable(path: &Path) -> Result<()> {
 }
 
 pub fn check_output_format(path: &Path, fmt: &DiskFormat) -> Result<()> {
-    let kind = path
-        .extension()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
+    let kind = path_ext(path);
     if is_gcr_kind(&kind) {
         validate_gcr_extension(path, &kind, fmt)?;
     } else if fmt.is_gcr() && (kind == "adf" || kind == "imd") {
@@ -938,12 +946,30 @@ pub fn check_output_format(path: &Path, fmt: &DiskFormat) -> Result<()> {
     Ok(())
 }
 
+pub fn check_d64_errors(path: &Path, d64_errors: bool) -> Result<()> {
+    if !d64_errors {
+        return Ok(());
+    }
+    let kind = path_ext(path);
+    if kind != "d64" && kind != "d71" {
+        return Err(DiskStackError::new(format!(
+            "{}: --d64-errors is only supported for .d64 and .d71 outputs.",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 fn write_gcr_image(
     path: &Path,
     fmt: &DiskFormat,
     data: &HashMap<(usize, usize), HashMap<usize, Vec<u8>>>,
+    bad: &HashMap<(usize, usize), Vec<usize>>,
+    missing: &HashMap<(usize, usize), Vec<usize>>,
+    d64_errors: bool,
 ) -> Result<()> {
     check_output_format(path, fmt)?;
+    check_d64_errors(path, d64_errors)?;
     let mut order = fmt.gcr_track_order();
     if fmt.is_c64() && fmt.heads == 1 && fmt.cyls > 35 {
         let has_ext = data
@@ -955,6 +981,7 @@ fn write_gcr_image(
     }
     let filler = make_filler(GCR_SECTOR_SIZE);
     let mut out = Vec::new();
+    let mut err_bytes = Vec::new();
     for (cyl, head) in order {
         let Some(tdef) = fmt.track_def(cyl, head) else {
             continue;
@@ -965,13 +992,30 @@ fn write_gcr_image(
             _ => continue,
         };
         let t_data = data.get(&(cyl, head));
+        let t_bad = bad.get(&(cyl, head));
+        let t_missing = missing.get(&(cyl, head));
         for sec_id in sec_order {
-            if let Some(payload) = t_data.and_then(|m| m.get(&sec_id)) {
-                out.extend_from_slice(payload);
+            let payload = t_data.and_then(|m| m.get(&sec_id));
+            if let Some(bytes) = payload {
+                out.extend_from_slice(bytes);
             } else {
                 out.extend_from_slice(&filler);
             }
+            if d64_errors {
+                // VICE 1541/1571 error codes: 0x01 OK, 0x02 missing header, 0x05 checksum error.
+                let code = if t_missing.is_some_and(|v| v.contains(&sec_id)) || payload.is_none() {
+                    0x02
+                } else if t_bad.is_some_and(|v| v.contains(&sec_id)) {
+                    0x05
+                } else {
+                    0x01
+                };
+                err_bytes.push(code);
+            }
         }
+    }
+    if d64_errors {
+        out.extend_from_slice(&err_bytes);
     }
     std::fs::write(path, &out).map_err(|e| DiskStackError::new(format!("{}: {e}", path.display())))
 }
@@ -981,14 +1025,14 @@ pub fn write_image(
     fmt: &DiskFormat,
     data: &HashMap<(usize, usize), HashMap<usize, Vec<u8>>>,
     bad: &HashMap<(usize, usize), Vec<usize>>,
+    missing: &HashMap<(usize, usize), Vec<usize>>,
+    d64_errors: bool,
 ) -> Result<()> {
     check_writable(path)?;
-    let kind = path
-        .extension()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
+    check_d64_errors(path, d64_errors)?;
+    let kind = path_ext(path);
     if is_gcr_kind(&kind) || fmt.is_gcr() {
-        return write_gcr_image(path, fmt, data);
+        return write_gcr_image(path, fmt, data, bad, missing, d64_errors);
     }
     if kind == "imd" {
         return write_imd(path, fmt, data, bad);

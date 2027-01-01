@@ -1,3 +1,4 @@
+pub mod a2r;
 pub mod hfe;
 pub mod imd;
 pub mod kryoflux;

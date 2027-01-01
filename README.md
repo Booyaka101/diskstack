@@ -74,7 +74,7 @@ Inputs are two or more dumps of the same disk, in any mix of:
 
 | what | extensions |
 | --- | --- |
-| flux | `.scp` (SuperCard Pro), `.raw` (KryoFlux streams), `.hfe` (HxC) |
+| flux | `.scp` (SuperCard Pro), `.raw` (KryoFlux streams), `.hfe` (HxC), `.a2r` (Applesauce v2/v3) |
 | sector images | `.img`, `.ima`, `.st`, `.adf`, `.imd`, `.d64`, `.d71`, `.do`, `.po`, `.dsk` |
 
 For KryoFlux, name any one of the per-track stream files and the rest of the set is picked up from the directory.
@@ -216,6 +216,9 @@ If you have a disk that needs several passes, I would like to see the report. Op
                                   filler, or zeroes.  [default: best]
   --no-vote                       Skip the byte-wise majority vote; keep only
                                   sectors whose own CRC passes.
+  --d64-errors                    Append the VICE 1541/1571 error-byte table
+                                  to .d64 or .d71 output images (0x01 OK,
+                                  0x05 unresolved, 0x02 missing).
   -j, --jobs N                    Worker threads for decoding flux [default:
                                   one per core, up to 8]
   --cache DIR                     Where to keep decoded flux between runs
@@ -239,7 +242,7 @@ Decoding flux runs tracks in parallel across a Rayon thread pool (one worker per
 diskstack a.scp b.scp -o merged.img --pll period=5:phase=60 --pll lowpass=1.5
 ```
 
-It applies to every flux container, `.scp`, `.raw` and `.hfe` alike.
+It applies to every flux container, `.scp`, `.raw`, `.hfe` and `.a2r` alike.
 
 Decoded flux is kept in `.diskstack-cache` beside the output, along with the detected disk format, so a re-run only pays for the captures it has not seen. An entry is named for a BLAKE2b hash of the input's bytes and of every setting that changes the decode, which means a fresh dump written over the same filename is a new entry rather than a stale hit, and a capture that moved or was renamed still counts as one it has seen. `--cache DIR` puts it somewhere else, `--no-cache` turns it off, and deleting the directory costs nothing but the next decode. It drops its least recently used entries once it passes 512 MB.
 
@@ -302,7 +305,7 @@ Everything builds and tests completely offline.
 <details>
 <summary><strong>Built on Greaseweazle and License</strong></summary>
 
-The flux PLL, container readers (SCP, KryoFlux, HFE, IMD), and disk geometry tables are ported cleanly to Rust from [Greaseweazle](https://github.com/keirf/greaseweazle), which is public domain under the Unlicense. See `NOTICE` for attribution and local behavior details.
+The flux PLL, container readers (SCP, KryoFlux, HFE, IMD), and disk geometry tables are ported cleanly to Rust from [Greaseweazle](https://github.com/keirf/greaseweazle), which is public domain under the Unlicense. The `.a2r` v2/v3 reader is implemented natively from the Applesauce A2R specification. See `NOTICE` for attribution and local behavior details.
 
 **License:** MIT. See `LICENSE` and `NOTICE`.
 
