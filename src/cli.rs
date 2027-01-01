@@ -27,7 +27,7 @@ pub enum FillChoice {
     about = "Merge several dumps of one floppy disk into the best possible image.",
     long_about = "Merge several dumps of one floppy disk into the best possible image.\n\n\
 INPUTS are two or more files of the same disk, any mix of flux captures\n\
-(.scp, .raw, .hfe) and decoded sector images (.img, .ima, .st, .adf,\n\
+(.scp, .raw, .hfe, .a2r) and decoded sector images (.img, .ima, .st, .adf,\n\
 .imd, .d64, .d71, .do, .po, .dsk):\n\n    \
 diskstack disk_a.scp disk_b.scp disk_c.img -o merged.img"
 )]
@@ -78,6 +78,11 @@ pub struct Cli {
     #[arg(long = "no-vote")]
     pub no_vote: bool,
 
+    /// Append the VICE 1541/1571 error-byte table to .d64 or .d71 output images
+    /// (0x01 OK, 0x05 unresolved, 0x02 missing).
+    #[arg(long = "d64-errors")]
+    pub d64_errors: bool,
+
     /// Worker threads for decoding flux [default: one per core, up to 8].
     #[arg(short = 'j', long = "jobs", value_name = "N", default_value_t = 0)]
     pub jobs: usize,
@@ -121,6 +126,12 @@ struct DecodeOpts<'a> {
     detect_filler: bool,
     jobs: usize,
     cache_dir: Option<PathBuf>,
+}
+
+fn output_ext(path: &Path) -> String {
+    path.extension()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
 }
 
 fn normalize_path(path: &Path) -> PathBuf {
@@ -341,6 +352,7 @@ pub fn run(cli: Cli) -> Result<i32> {
         }
     }
     formats::check_writable(&output)?;
+    formats::check_d64_errors(&output, cli.d64_errors)?;
 
     let plls = parse_plls(&cli.pll)?;
     let out_parent = output.parent().unwrap_or_else(|| Path::new(""));
@@ -358,10 +370,7 @@ pub fn run(cli: Cli) -> Result<i32> {
         (name.clone(), "given with --format".to_string(), f)
     } else {
         let (mut name, mut det) = disk_format(&cli.inputs, plls[0].as_ref(), cache_dir.as_deref())?;
-        let out_ext = output
-            .extension()
-            .map(|s| s.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
+        let out_ext = output_ext(&output);
         if name == "apple2.appledos.140" && out_ext == "po" && cli.inputs.iter().all(|p| is_flux(p))
         {
             name = "apple2.prodos.140".to_string();
@@ -420,7 +429,14 @@ pub fn run(cli: Cli) -> Result<i32> {
     let mut result = stack::stack(&all_cands, &expected, &sizes, &order, !cli.no_vote, true);
     apply_fill(&mut result, cli.fill_unresolved);
 
-    formats::write_image(&output, &fmt, &result.sector_data(), &result.bad_sectors())?;
+    formats::write_image(
+        &output,
+        &fmt,
+        &result.sector_data(),
+        &result.bad_sectors(),
+        &result.missing_sectors(),
+        cli.d64_errors,
+    )?;
 
     let mut progress = None;
     let target = cli
